@@ -16,7 +16,7 @@ import {
   Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { Meta, MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
+import { FILTERS, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
 import { GuildPlayer, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
 import { scheduleYtDlpUpdates } from './update.js';
@@ -84,6 +84,18 @@ const commands = [
     )
     .addSubcommand((c) => c.setName('clear').setDescription('Remove the DJ role so everyone in the channel can control the bot'))
     .addSubcommand((c) => c.setName('show').setDescription('Show the current DJ role')),
+  new SlashCommandBuilder()
+    .setName('lyrics')
+    .setDescription('Show lyrics for the current track or a search')
+    .addStringOption((o) => o.setName('song').setDescription('Song name (default: current track)')),
+  new SlashCommandBuilder().setName('autoplay').setDescription('When the queue ends, keep playing related songs (YouTube)'),
+  new SlashCommandBuilder()
+    .setName('filter')
+    .setDescription('Apply an audio effect to the current and next tracks')
+    .addStringOption((o) =>
+      o.setName('effect').setDescription('Effect').setRequired(true)
+        .addChoices(...Object.entries(FILTERS).map(([value, f]) => ({ name: f.label, value }))),
+    ),
   new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),
   new SlashCommandBuilder().setName('pause').setDescription('Pause playback'),
   new SlashCommandBuilder().setName('resume').setDescription('Resume playback'),
@@ -152,7 +164,7 @@ async function restoreSessions(): Promise<void> {
 const settings = loadJson<Record<string, { djRole?: string }>>('settings.json', {});
 
 /** Commands that change what is playing for everyone; limited to the DJ role when one is set. */
-const DJ_ONLY = new Set(['skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous']);
+const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous']);
 const DJ_BUTTONS = new Set(['np_skip', 'np_stop', 'np_prev']);
 
 function checkDj(member: GuildMember, p: GuildPlayer): void {
@@ -164,7 +176,7 @@ function checkDj(member: GuildMember, p: GuildPlayer): void {
   throw new Error('Only the DJ role can do that');
 }
 
-const READ_ONLY = new Set(['nowplaying', 'queue']);
+const READ_ONLY = new Set(['nowplaying', 'queue', 'lyrics']);
 
 /** Keeps the panel message fresh until playback ends or the message disappears. */
 function track(msg: Message, p: GuildPlayer): void {
@@ -395,6 +407,31 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       } else {
         await i.reply(cfg.djRole ? `🎧 DJ role: <@&${cfg.djRole}>` : 'No DJ role set');
       }
+      return;
+    }
+    case 'lyrics': {
+      await i.deferReply();
+      const typed = i.options.getString('song');
+      const query = typed ?? (players.get(gid)?.current ? cleanTitle(players.get(gid)!.current!.title) : null);
+      if (!query) throw new Error('Nothing is playing. Use /lyrics song:<name>');
+      const found = await lyrics(query);
+      if (!found) throw new Error(`No lyrics found for "${query}"`);
+      const text = found.text.length > 4000 ? `${found.text.slice(0, 4000)}…` : found.text;
+      await i.editReply({
+        embeds: [new EmbedBuilder().setTitle(`${found.title} — ${found.artist}`).setDescription(text).setColor(0x5865f2).setFooter({ text: 'Lyrics from lrclib.net' })],
+      });
+      return;
+    }
+    case 'autoplay': {
+      const p = needPlayer(gid);
+      p.autoplay = !p.autoplay;
+      await i.reply(p.autoplay ? '🎲 Autoplay on' : 'Autoplay off');
+      return;
+    }
+    case 'filter': {
+      const name = i.options.getString('effect', true) as FilterName;
+      needPlayer(gid).setFilter(name);
+      await i.reply(name === 'off' ? '🎚 Effects off' : `🎚 ${FILTERS[name].label} on`);
       return;
     }
     case 'skip':

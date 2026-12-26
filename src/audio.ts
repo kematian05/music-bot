@@ -39,7 +39,7 @@ export async function resolve(target: string, by: string): Promise<Meta> {
 }
 
 /** yt-dlp downloads the best audio, ffmpeg decodes it to raw PCM (also handles HLS streams). */
-export function spawnAudio(url: string, startSec = 0): { stream: Readable; kill: () => void; lastError: () => string } {
+export function spawnAudio(url: string, startSec = 0, filter = ''): { stream: Readable; kill: () => void; lastError: () => string } {
   const ytdlp = spawn('yt-dlp', ['-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -49,7 +49,7 @@ export function spawnAudio(url: string, startSec = 0): { stream: Readable; kill:
   });
   const ffmpeg = spawn(
     'ffmpeg',
-    ['-loglevel', 'error', ...(startSec > 0 ? ['-ss', String(startSec)] : []), '-i', 'pipe:0', '-vn', '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'],
+    ['-loglevel', 'error', ...(startSec > 0 ? ['-ss', String(startSec)] : []), '-i', 'pipe:0', '-vn', ...(filter ? ['-af', filter] : []), '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'],
     { stdio: ['pipe', 'pipe', 'ignore'] },
   );
   ytdlp.stdout.pipe(ffmpeg.stdin);
@@ -143,4 +143,49 @@ export async function suggestions(query: string): Promise<string[]> {
   } catch {
     return [];
   }
+}
+
+export const FILTERS = {
+  off: { label: 'Off', af: '', speed: 1 },
+  bassboost: { label: 'Bass boost', af: 'bass=g=9,alimiter=limit=0.95', speed: 1 },
+  nightcore: { label: 'Nightcore', af: 'aresample=48000,asetrate=60000,aresample=48000', speed: 1.25 },
+  vaporwave: { label: 'Vaporwave', af: 'aresample=48000,asetrate=38400,aresample=48000', speed: 0.8 },
+  '8d': { label: '8D audio', af: 'apulsator=hz=0.125', speed: 1 },
+} as const;
+export type FilterName = keyof typeof FILTERS;
+
+/** A YouTube "mix" track related to the given one, skipping anything in `exclude`. Null for non-YouTube tracks. */
+export async function relatedTrack(from: Meta, exclude: string[]): Promise<Meta | null> {
+  const id = /[?&]v=([\w-]{11})/.exec(from.url)?.[1];
+  if (!id) return null;
+  const { stdout } = await run('yt-dlp', [
+    '--flat-playlist', '--playlist-items', '2-12',
+    '--print', '%(title)s|%(url)s|%(duration)s|%(thumbnails.-1.url)s',
+    `https://www.youtube.com/watch?v=${id}&list=RD${id}`,
+  ], { timeout: 30_000 });
+  for (const line of stdout.split('\n').filter(Boolean)) {
+    const [title, url, dur, thumb] = line.split('|');
+    const d = Number.parseFloat(dur);
+    if (!title || !url?.startsWith('http') || exclude.includes(url)) continue;
+    if (Number.isFinite(d) && d > 900) continue;
+    return { title, url, duration: Number.isFinite(d) ? Math.floor(d) : null, thumbnail: thumb?.startsWith('http') ? thumb : null, by: 'Autoplay' };
+  }
+  return null;
+}
+
+/** Strips "(Official Video)", "[HD]", "- Topic" etc. so lyric search matches. */
+export function cleanTitle(t: string): string {
+  return t
+    .replace(/[\(\[][^)\]]*(official|video|audio|lyrics?|hd|hq|4k|visuali[sz]er|remaster)[^)\]]*[\)\]]/gi, '')
+    .replace(/\s*-\s*topic$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function lyrics(query: string): Promise<{ title: string; artist: string; text: string } | null> {
+  const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(8_000) });
+  if (!res.ok) throw new Error('Lyrics service is unavailable right now');
+  const hits = (await res.json()) as { trackName: string; artistName: string; plainLyrics: string | null }[];
+  const hit = hits.find((h) => h.plainLyrics);
+  return hit ? { title: hit.trackName, artist: hit.artistName, text: hit.plainLyrics! } : null;
 }

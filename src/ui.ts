@@ -1,4 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
+import { FILTERS } from './audio.js';
 import type { GuildPlayer } from './player.js';
 
 export const fmt = (s: number): string => {
@@ -26,7 +27,7 @@ export function nowPlaying(p: GuildPlayer) {
     .setURL(m.url)
     .setDescription(bar)
     .setColor(p.paused ? 0xf0b232 : 0x5865f2)
-    .setFooter({ text: `Requested by ${m.by} • Volume ${Math.round(p.volume * 100)}% • ${p.queue.length - 1} up next` });
+    .setFooter({ text: `Requested by ${m.by} • Volume ${Math.round(p.volume * 100)}% • ${p.queue.length - 1} up next${p.filter !== 'off' ? ` • ${FILTERS[p.filter].label}` : ''}${p.autoplay ? ' • Autoplay' : ''}` });
   if (m.thumbnail) embed.setThumbnail(m.thumbnail);
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(

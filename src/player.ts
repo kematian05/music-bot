@@ -12,7 +12,7 @@ import {
   NoSubscriberBehavior,
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
-import { Meta, spawnAudio } from './audio.js';
+import { FILTERS, FilterName, Meta, relatedTrack, spawnAudio } from './audio.js';
 import { updateYtDlp } from './update.js';
 
 const IDLE_LEAVE_MS = 3 * 60_000;
@@ -32,6 +32,9 @@ export class GuildPlayer {
   history: Meta[] = [];
   volume = 1;
   loop = false;
+  autoplay = false;
+  filter: FilterName = 'off';
+  private dead = false;
   private player: AudioPlayer;
   private resource: AudioResource | null = null;
   private kill: (() => void) | null = null;
@@ -92,7 +95,7 @@ export class GuildPlayer {
 
   /** Seconds played of the current track. */
   get position(): number {
-    return this.offset + Math.floor((this.resource?.playbackDuration ?? 0) / 1000);
+    return this.offset + Math.floor(((this.resource?.playbackDuration ?? 0) / 1000) * FILTERS[this.filter].speed);
   }
 
   /** Adds tracks and returns the queue position of the first one (0 means it starts now). */
@@ -108,7 +111,7 @@ export class GuildPlayer {
     const meta = this.current;
     if (!meta) return;
     this.userStop = false;
-    const { stream, kill, lastError } = spawnAudio(meta.url, this.pendingStart);
+    const { stream, kill, lastError } = spawnAudio(meta.url, this.pendingStart, FILTERS[this.filter].af);
     this.lastError = lastError;
     this.offset = this.pendingStart;
     this.pendingStart = 0;
@@ -156,7 +159,34 @@ export class GuildPlayer {
     else {
       this.onChange();
       this.idleTimer = setTimeout(() => this.destroy(), IDLE_LEAVE_MS);
+      if (this.autoplay && done) void this.autoplayNext(done);
     }
+  }
+
+  private async autoplayNext(from: Meta): Promise<void> {
+    try {
+      const exclude = [...this.history, ...this.queue, from].map((m) => m.url);
+      const next = await relatedTrack(from, exclude);
+      if (this.dead || this.queue.length) return;
+      if (!next) {
+        this.notify('🎲 Autoplay found nothing related (it only works for YouTube tracks).');
+        return;
+      }
+      this.add(next);
+      this.notify(`🎲 Autoplay: **${next.title}**`);
+    } catch (e) {
+      this.notify(`🎲 Autoplay failed: ${(e as Error).message}`);
+    }
+  }
+
+  setFilter(name: FilterName): void {
+    const resume = this.position;
+    this.filter = name;
+    if (!this.current) return;
+    this.pendingStart = resume;
+    this.userStop = true;
+    this.restarting = true;
+    this.player.stop(true);
   }
 
   private clearIdle(): void {
@@ -241,6 +271,7 @@ export class GuildPlayer {
   }
 
   destroy(): void {
+    this.dead = true;
     this.clearIdle();
     this.setAlone(false);
     this.queue = [];
