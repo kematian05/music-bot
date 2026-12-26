@@ -14,6 +14,9 @@ import {
 import type { VoiceBasedChannel } from 'discord.js';
 import { Meta, spawnAudio } from './audio.js';
 
+const IDLE_LEAVE_MS = 3 * 60_000;
+const ALONE_LEAVE_MS = 60_000;
+
 /** One music session per guild: queue, voice connection and playback state. */
 export class GuildPlayer {
   queue: Meta[] = [];
@@ -22,9 +25,11 @@ export class GuildPlayer {
   private player: AudioPlayer;
   private resource: AudioResource | null = null;
   private kill: (() => void) | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private aloneTimer: NodeJS.Timeout | null = null;
   onChange: () => void = () => {};
 
-  constructor(private connection: VoiceConnection, private onDestroy: () => void) {
+  constructor(private connection: VoiceConnection, readonly channelId: string, private onDestroy: () => void) {
     this.player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     connection.subscribe(this.player);
 
@@ -56,7 +61,7 @@ export class GuildPlayer {
       connection.destroy();
       throw new Error('Could not connect to the voice channel');
     }
-    return new GuildPlayer(connection, onDestroy);
+    return new GuildPlayer(connection, channel.id, onDestroy);
   }
 
   get current(): Meta | undefined {
@@ -74,6 +79,7 @@ export class GuildPlayer {
 
   /** Adds tracks and returns the queue position of the first one (0 means it starts now). */
   add(...metas: Meta[]): number {
+    this.clearIdle();
     const first = this.queue.length;
     this.queue.push(...metas);
     if (first === 0) this.playCurrent();
@@ -98,7 +104,25 @@ export class GuildPlayer {
     const done = this.queue.shift();
     if (done && this.loop) this.queue.push(done);
     if (this.queue.length) this.playCurrent();
-    else this.onChange();
+    else {
+      this.onChange();
+      this.idleTimer = setTimeout(() => this.destroy(), IDLE_LEAVE_MS);
+    }
+  }
+
+  private clearIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  /** Leaves after a short while when no humans are left in the voice channel. */
+  setAlone(alone: boolean): void {
+    if (!alone) {
+      if (this.aloneTimer) clearTimeout(this.aloneTimer);
+      this.aloneTimer = null;
+    } else if (!this.aloneTimer) {
+      this.aloneTimer = setTimeout(() => this.destroy(), ALONE_LEAVE_MS);
+    }
   }
 
   skip(): void {
@@ -134,6 +158,8 @@ export class GuildPlayer {
   }
 
   destroy(): void {
+    this.clearIdle();
+    this.setAlone(false);
     this.queue = [];
     this.loop = false;
     this.player.removeAllListeners(AudioPlayerStatus.Idle);

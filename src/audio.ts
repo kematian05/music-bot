@@ -125,3 +125,17 @@ export async function search(query: string, source: 'yt' | 'sc', by: string, cou
     throw new Error(`Search failed: ${(err.stderr ?? err.message).trim().split('\n').pop()}`);
   }
 }
+
+/** YouTube's search suggestions for autocomplete; empty on any failure. */
+export async function suggestions(query: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(query)}`,
+      { signal: AbortSignal.timeout(2_000) },
+    );
+    const data = (await res.json()) as [string, string[]];
+    return data[1] ?? [];
+  } catch {
+    return [];
+  }
+}

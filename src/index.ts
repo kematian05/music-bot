@@ -15,7 +15,7 @@ import {
   Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search } from './audio.js';
+import { MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
 import { GuildPlayer } from './player.js';
 import { fmt, nowPlaying, queueEmbed } from './ui.js';
 
@@ -30,7 +30,7 @@ const commands = [
   new SlashCommandBuilder()
     .setName('play')
     .setDescription('Play a song or link (YouTube, SoundCloud, and anything yt-dlp supports)')
-    .addStringOption((o) => o.setName('query').setDescription('Search or URL').setRequired(true))
+    .addStringOption((o) => o.setName('query').setDescription('Search or URL').setRequired(true).setAutocomplete(true))
     .addStringOption((o) =>
       o
         .setName('source')
@@ -72,6 +72,13 @@ function needPlayer(guild: string): GuildPlayer {
   return p;
 }
 
+/** Controls only work for people in the bot's voice channel. */
+function sameChannel(member: GuildMember | null | undefined, p: GuildPlayer): void {
+  if (member?.voice.channelId !== p.channelId) throw new Error('Join the bot\'s voice channel to do that');
+}
+
+const READ_ONLY = new Set(['nowplaying', 'queue']);
+
 /** Keeps the panel message fresh until playback ends or the message disappears. */
 function track(msg: Message, p: GuildPlayer): void {
   const timer = setInterval(async () => {
@@ -90,7 +97,10 @@ function track(msg: Message, p: GuildPlayer): void {
 
 async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer> {
   const existing = players.get(i.guildId!);
-  if (existing) return existing;
+  if (existing) {
+    sameChannel(i.member as GuildMember, existing);
+    return existing;
+  }
   const channel = (i.member as GuildMember).voice.channel;
   if (!channel) throw new Error('Join a voice channel first');
   const p = await GuildPlayer.create(channel, () => players.delete(i.guildId!));
@@ -100,6 +110,8 @@ async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer
 
 async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
   const gid = i.guildId!;
+  const cmd = i.commandName;
+  if (cmd !== 'play' && cmd !== 'search' && !READ_ONLY.has(cmd)) sameChannel(i.member as GuildMember, needPlayer(gid));
   switch (i.commandName) {
     case 'play': {
       await i.deferReply();
@@ -269,6 +281,10 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
     await i.deferUpdate();
     return;
   }
+  if ((i.member as GuildMember).voice.channelId !== p.channelId) {
+    await i.reply({ content: '⚠️ Join the bot\'s voice channel to use these buttons', ephemeral: true });
+    return;
+  }
   switch (i.customId) {
     case 'np_pause': p.togglePause(); break;
     case 'np_skip': p.skip(); break;
@@ -283,6 +299,13 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
 }
 
 client.on('interactionCreate', async (i) => {
+  if (i.isAutocomplete()) {
+    const q = i.options.getFocused().trim();
+    if (q.length < 2 || q.startsWith('http')) return void i.respond([]).catch(() => {});
+    const list = await suggestions(q);
+    await i.respond(list.slice(0, 8).map((s) => ({ name: s.slice(0, 100), value: s.slice(0, 100) }))).catch(() => {});
+    return;
+  }
   try {
     if (i.isChatInputCommand() && i.inGuild()) await handleCommand(i);
     else if (i.isButton()) await handleButton(i);
@@ -292,6 +315,15 @@ client.on('interactionCreate', async (i) => {
     if (i.deferred || i.replied) await i.editReply({ content, embeds: [], components: [] }).catch(() => {});
     else await i.reply({ content, ephemeral: true }).catch(() => {});
   }
+});
+
+client.on('voiceStateUpdate', (oldState, newState) => {
+  const gid = (newState.guild ?? oldState.guild).id;
+  const p = players.get(gid);
+  if (!p) return;
+  const channel = newState.guild.channels.cache.get(p.channelId);
+  if (!channel?.isVoiceBased()) return;
+  p.setAlone(channel.members.filter((m) => !m.user.bot).size === 0);
 });
 
 client.once('clientReady', async (c) => {
