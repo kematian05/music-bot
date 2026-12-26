@@ -3,9 +3,9 @@ server:
   address: 0.0.0.0
 lavalink:
   plugins:
-    - dependency: "dev.lavalink.youtube:youtube-plugin:1.13.3"
+    - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
       snapshot: false
-    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.7.3"
+    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.8.3"
       snapshot: false
   server:
     password: "${LAVALINK_PASSWORD}"
@@ -18,7 +18,7 @@ plugins:
   youtube:
     enabled: true
     allowSearch: true
-    clients: [MUSIC, ANDROID_VR, WEB, WEBEMBEDDED]
+    clients: [MUSIC, TV, TVHTML5_SIMPLY, ANDROID_VR, WEB, WEBEMBEDDED]
   lavasrc:
     providers:
       - "ytsearch:\"%ISRC%\""

@@ -1,13 +1,12 @@
 services:
   lavalink:
-    image: ghcr.io/lavalink-devs/lavalink:4
+    build: ./lavalink
     restart: unless-stopped
     env_file: .env
     environment:
       _JAVA_OPTIONS: -Xmx512m
     volumes:
-      - ./lavalink/application.yml:/opt/Lavalink/application.yml
-      - ./lavalink/plugins:/opt/Lavalink/plugins
+      - plugins:/opt/Lavalink/plugins
     expose: ["2333"]
     ports: ["127.0.0.1:2333:2333"]
 
@@ -18,3 +17,6 @@ services:
     environment:
       LAVALINK_HOST: lavalink:2333
     depends_on: [lavalink]
+
+volumes:
+  plugins:
