@@ -24,10 +24,10 @@ export function nowPlaying(p: GuildPlayer) {
   const embed = new EmbedBuilder()
     .setAuthor({ name: p.paused ? '⏸ Paused' : '▶ Now playing' })
     .setTitle(m.title)
-    .setURL(m.url)
     .setDescription(bar)
     .setColor(p.paused ? 0xf0b232 : 0x5865f2)
     .setFooter({ text: `Requested by ${m.by} • Volume ${Math.round(p.volume * 100)}% • ${p.queue.length - 1} up next${p.filter !== 'off' ? ` • ${FILTERS[p.filter].label}` : ''}${p.autoplay ? ' • Autoplay' : ''}` });
+  if (m.url.startsWith('http')) embed.setURL(m.url);
   if (m.thumbnail) embed.setThumbnail(m.thumbnail);
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(

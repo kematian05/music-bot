@@ -19,6 +19,8 @@ import {
 import { FILTERS, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
 import { GuildPlayer, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
+import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
+import { startHealthServer } from './health.js';
 import { scheduleYtDlpUpdates } from './update.js';
 import { fmt, nowPlaying, queueEmbed } from './ui.js';
 
@@ -226,6 +228,30 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         ? q
         : `${i.options.getString('source') === 'sc' ? 'scsearch1' : 'ytsearch1'}:${q}`;
       const p = await ensurePlayer(i);
+      if (isSpotifyUrl(q)) {
+        const sp = await readSpotify(q);
+        const metas = sp.items.map((it) => toMeta(it, sp.thumbnail, i.user.username));
+        const pos = p.add(...metas);
+        const total = metas.reduce((a, t) => a + (t.duration ?? 0), 0);
+        const e = new EmbedBuilder()
+          .setAuthor({ name: sp.kind === 'track' ? '➕ Added to queue (Spotify → YouTube)' : `➕ Spotify ${sp.kind} added` })
+          .setTitle(sp.name)
+          .setURL(q)
+          .setDescription(
+            sp.kind === 'track'
+              ? (pos === 0 ? 'Now playing' : `Position **#${pos}**`)
+              : `**${metas.length}** tracks • \`${fmt(total)}\`\nMatched on YouTube as each track starts.`,
+          )
+          .setColor(0x1db954);
+        if (sp.thumbnail) e.setThumbnail(sp.thumbnail);
+        await i.editReply({ embeds: [e] });
+        if (pos === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          const ui = nowPlaying(p);
+          if (ui) track(await i.followUp(ui), p);
+        }
+        return;
+      }
       if (isPlaylistUrl(q)) {
         const pl = await resolvePlaylist(q, i.user.username);
         const pos = p.add(...pl.tracks);
@@ -561,6 +587,7 @@ client.once('clientReady', async (c) => {
     : Routes.applicationCommands(c.user.id);
   await rest.put(route, { body: commands });
   console.log(`Logged in as ${c.user.tag}, ${commands.length} commands registered`);
+  startHealthServer(() => client.isReady());
   scheduleYtDlpUpdates();
   await restoreSessions();
   setInterval(saveSessions, 10_000);
