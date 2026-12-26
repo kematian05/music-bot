@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import {
+  ActionRowBuilder,
   ButtonInteraction,
+  ComponentType,
+  StringSelectMenuBuilder,
+  StringSelectMenuInteraction,
   ChatInputCommandInteraction,
   Client,
   EmbedBuilder,
@@ -11,7 +15,7 @@ import {
   Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { resolve } from './audio.js';
+import { MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search } from './audio.js';
 import { GuildPlayer } from './player.js';
 import { fmt, nowPlaying, queueEmbed } from './ui.js';
 
@@ -27,6 +31,16 @@ const commands = [
     .setName('play')
     .setDescription('Play a song or link (YouTube, SoundCloud, and anything yt-dlp supports)')
     .addStringOption((o) => o.setName('query').setDescription('Search or URL').setRequired(true))
+    .addStringOption((o) =>
+      o
+        .setName('source')
+        .setDescription('Where to search (default YouTube)')
+        .addChoices({ name: 'YouTube', value: 'yt' }, { name: 'SoundCloud', value: 'sc' }),
+    ),
+  new SlashCommandBuilder()
+    .setName('search')
+    .setDescription('Search and pick one of the top 5 results')
+    .addStringOption((o) => o.setName('query').setDescription('What to search for').setRequired(true))
     .addStringOption((o) =>
       o
         .setName('source')
@@ -94,6 +108,28 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         ? q
         : `${i.options.getString('source') === 'sc' ? 'scsearch1' : 'ytsearch1'}:${q}`;
       const p = await ensurePlayer(i);
+      if (isPlaylistUrl(q)) {
+        const pl = await resolvePlaylist(q, i.user.username);
+        const pos = p.add(...pl.tracks);
+        const total = pl.tracks.reduce((a, t) => a + (t.duration ?? 0), 0);
+        const e = new EmbedBuilder()
+          .setAuthor({ name: '➕ Playlist added' })
+          .setTitle(pl.title)
+          .setURL(q)
+          .setDescription(
+            `**${pl.tracks.length}** tracks • \`${fmt(total)}\`` +
+              (pl.tracks.length >= MAX_PLAYLIST ? `\nOnly the first ${MAX_PLAYLIST} were added.` : ''),
+          )
+          .setColor(0x57f287);
+        if (pl.tracks[0].thumbnail) e.setThumbnail(pl.tracks[0].thumbnail);
+        await i.editReply({ embeds: [e] });
+        if (pos === 0) {
+          await new Promise((r) => setTimeout(r, 800));
+          const ui = nowPlaying(p);
+          if (ui) track(await i.followUp(ui), p);
+        }
+        return;
+      }
       const meta = await resolve(target, i.user.username);
       const pos = p.add(meta);
       if (pos === 0) {
@@ -109,6 +145,60 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
           .setColor(0x57f287);
         if (meta.thumbnail) e.setThumbnail(meta.thumbnail);
         await i.editReply({ embeds: [e] });
+      }
+      return;
+    }
+    case 'search': {
+      await i.deferReply();
+      const q = i.options.getString('query', true);
+      const hits = await search(q, i.options.getString('source') === 'sc' ? 'sc' : 'yt', i.user.username);
+      if (!hits.length) throw new Error('No results');
+
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId(`search_${i.id}`)
+        .setPlaceholder('Pick a track')
+        .addOptions(
+          hits.map((h, n) => ({
+            label: h.title.slice(0, 100),
+            description: `${h.uploader}${h.duration ? ` • ${fmt(h.duration)}` : ''}`.slice(0, 100),
+            value: String(n),
+          })),
+        );
+      const list = hits
+        .map((h, n) => `\`${n + 1}.\` [${h.title}](${h.url}) — ${h.uploader}${h.duration ? ` \`${fmt(h.duration)}\`` : ''}`)
+        .join('\n');
+      const msg = await i.editReply({
+        embeds: [new EmbedBuilder().setTitle(`Results for "${q}"`).setDescription(list).setColor(0x5865f2)],
+        components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
+      });
+
+      let picked: StringSelectMenuInteraction;
+      try {
+        picked = await msg.awaitMessageComponent({
+          componentType: ComponentType.StringSelect,
+          filter: (m) => m.user.id === i.user.id && m.customId === menu.data.custom_id,
+          time: 30_000,
+        });
+      } catch {
+        await i.editReply({ content: 'Search timed out.', embeds: [], components: [] });
+        return;
+      }
+      const hit = hits[Number(picked.values[0])];
+      await picked.deferUpdate();
+      const p = await ensurePlayer(i);
+      const pos = p.add(hit);
+      const e = new EmbedBuilder()
+        .setAuthor({ name: pos === 0 ? '▶ Starting' : '➕ Added to queue' })
+        .setTitle(hit.title)
+        .setURL(hit.url)
+        .setDescription(pos === 0 ? 'Now playing' : `Position **#${pos}**${hit.duration ? ` • \`${fmt(hit.duration)}\`` : ''}`)
+        .setColor(0x57f287);
+      if (hit.thumbnail) e.setThumbnail(hit.thumbnail);
+      await i.editReply({ embeds: [e], components: [] });
+      if (pos === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        const ui = nowPlaying(p);
+        if (ui) track(await i.followUp(ui), p);
       }
       return;
     }

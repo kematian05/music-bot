@@ -72,10 +72,12 @@ export class GuildPlayer {
     return Math.floor((this.resource?.playbackDuration ?? 0) / 1000);
   }
 
-  add(meta: Meta): number {
-    this.queue.push(meta);
-    if (this.queue.length === 1) this.playCurrent();
-    return this.queue.length - 1;
+  /** Adds tracks and returns the queue position of the first one (0 means it starts now). */
+  add(...metas: Meta[]): number {
+    const first = this.queue.length;
+    this.queue.push(...metas);
+    if (first === 0) this.playCurrent();
+    return first;
   }
 
   private playCurrent(): void {
