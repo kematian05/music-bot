@@ -1,0 +1,144 @@
+import {
+  AudioPlayer,
+  AudioPlayerStatus,
+  AudioResource,
+  StreamType,
+  VoiceConnection,
+  VoiceConnectionStatus,
+  createAudioPlayer,
+  createAudioResource,
+  entersState,
+  joinVoiceChannel,
+  NoSubscriberBehavior,
+} from '@discordjs/voice';
+import type { VoiceBasedChannel } from 'discord.js';
+import { Meta, spawnAudio } from './audio.js';
+
+/** One music session per guild: queue, voice connection and playback state. */
+export class GuildPlayer {
+  queue: Meta[] = [];
+  volume = 1;
+  loop = false;
+  private player: AudioPlayer;
+  private resource: AudioResource | null = null;
+  private kill: (() => void) | null = null;
+  onChange: () => void = () => {};
+
+  constructor(private connection: VoiceConnection, private onDestroy: () => void) {
+    this.player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    connection.subscribe(this.player);
+
+    this.player.on(AudioPlayerStatus.Idle, () => this.advance());
+    this.player.on('error', (e) => console.error('player error:', e.message));
+
+    // Reconnect if Discord moves us; otherwise tear down.
+    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      try {
+        await Promise.race([
+          entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
+          entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+        ]);
+      } catch {
+        this.destroy();
+      }
+    });
+  }
+
+  static async create(channel: VoiceBasedChannel, onDestroy: () => void): Promise<GuildPlayer> {
+    const connection = joinVoiceChannel({
+      channelId: channel.id,
+      guildId: channel.guild.id,
+      adapterCreator: channel.guild.voiceAdapterCreator,
+    });
+    try {
+      await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+    } catch (e) {
+      connection.destroy();
+      throw new Error('Could not connect to the voice channel');
+    }
+    return new GuildPlayer(connection, onDestroy);
+  }
+
+  get current(): Meta | undefined {
+    return this.queue[0];
+  }
+
+  get paused(): boolean {
+    return this.player.state.status === AudioPlayerStatus.Paused;
+  }
+
+  /** Seconds played of the current track. */
+  get position(): number {
+    return Math.floor((this.resource?.playbackDuration ?? 0) / 1000);
+  }
+
+  add(meta: Meta): number {
+    this.queue.push(meta);
+    if (this.queue.length === 1) this.playCurrent();
+    return this.queue.length - 1;
+  }
+
+  private playCurrent(): void {
+    const meta = this.current;
+    if (!meta) return;
+    const { stream, kill } = spawnAudio(meta.url);
+    this.kill = kill;
+    this.resource = createAudioResource(stream, { inputType: StreamType.Raw, inlineVolume: true });
+    this.resource.volume?.setVolume(this.volume);
+    this.player.play(this.resource);
+    this.onChange();
+  }
+
+  private advance(): void {
+    this.kill?.();
+    this.kill = null;
+    this.resource = null;
+    const done = this.queue.shift();
+    if (done && this.loop) this.queue.push(done);
+    if (this.queue.length) this.playCurrent();
+    else this.onChange();
+  }
+
+  skip(): void {
+    if (!this.current) return;
+    this.player.stop(true);
+  }
+
+  togglePause(): boolean {
+    if (this.paused) this.player.unpause();
+    else this.player.pause();
+    return this.paused;
+  }
+
+  setVolume(v: number): void {
+    this.volume = v;
+    this.resource?.volume?.setVolume(v);
+  }
+
+  shuffle(): void {
+    for (let i = this.queue.length - 1; i > 1; i--) {
+      const j = 1 + Math.floor(Math.random() * i);
+      [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
+    }
+  }
+
+  remove(index: number): Meta | undefined {
+    if (index < 1 || index >= this.queue.length) return undefined;
+    return this.queue.splice(index, 1)[0];
+  }
+
+  clear(): number {
+    return this.queue.splice(1).length;
+  }
+
+  destroy(): void {
+    this.queue = [];
+    this.loop = false;
+    this.player.removeAllListeners(AudioPlayerStatus.Idle);
+    this.player.stop(true);
+    this.kill?.();
+    if (this.connection.state.status !== VoiceConnectionStatus.Destroyed) this.connection.destroy();
+    this.onDestroy();
+    this.onChange();
+  }
+}

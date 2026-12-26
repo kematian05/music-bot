@@ -1,8 +1,10 @@
 # musicbot
 
-Rust (poise + serenity + songbird) Discord music bot. Audio comes from yt-dlp (YouTube, SoundCloud, many others).
+TypeScript (discord.js + @discordjs/voice) Discord music bot. Audio comes from yt-dlp + ffmpeg (YouTube, SoundCloud, many others).
 
-Local: `brew install yt-dlp ffmpeg cmake opus`, fill `.env`, `cargo run`.
+Local: `brew install yt-dlp ffmpeg`, `npm install`, fill `.env` (see `.env.example`), `npm run dev`.
 Server: `docker compose up -d --build`.
-Commands: `/play`, `/skip`, `/pause`, `/queue`, `/stop`.
-Keep yt-dlp updated (`brew upgrade yt-dlp`); rebuild the image to update it on the server.
+
+Commands: `/play`, `/nowplaying`, `/queue`, `/skip`, `/pause`, `/resume`, `/volume`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/stop`.
+
+Keep yt-dlp updated (`brew upgrade yt-dlp`); rebuild the image with `--no-cache` to update it on the server.
