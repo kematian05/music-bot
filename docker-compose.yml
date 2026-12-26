@@ -3,3 +3,10 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - botdata:/data
+
+volumes:
+  botdata:

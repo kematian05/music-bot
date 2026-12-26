@@ -39,13 +39,13 @@ export async function resolve(target: string, by: string): Promise<Meta> {
 }
 
 /** yt-dlp downloads the best audio, ffmpeg decodes it to raw PCM (also handles HLS streams). */
-export function spawnAudio(url: string): { stream: Readable; kill: () => void } {
+export function spawnAudio(url: string, startSec = 0): { stream: Readable; kill: () => void } {
   const ytdlp = spawn('yt-dlp', ['-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url], {
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   const ffmpeg = spawn(
     'ffmpeg',
-    ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'],
+    ['-loglevel', 'error', ...(startSec > 0 ? ['-ss', String(startSec)] : []), '-i', 'pipe:0', '-vn', '-ac', '2', '-ar', '48000', '-f', 's16le', 'pipe:1'],
     { stdio: ['pipe', 'pipe', 'ignore'] },
   );
   ytdlp.stdout.pipe(ffmpeg.stdin);

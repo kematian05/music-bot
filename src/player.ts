@@ -17,14 +17,26 @@ import { Meta, spawnAudio } from './audio.js';
 const IDLE_LEAVE_MS = 3 * 60_000;
 const ALONE_LEAVE_MS = 60_000;
 
+export interface Snapshot {
+  channelId: string;
+  queue: Meta[];
+  volume: number;
+  loop: boolean;
+  position: number;
+}
+
 /** One music session per guild: queue, voice connection and playback state. */
 export class GuildPlayer {
   queue: Meta[] = [];
+  history: Meta[] = [];
   volume = 1;
   loop = false;
   private player: AudioPlayer;
   private resource: AudioResource | null = null;
   private kill: (() => void) | null = null;
+  private offset = 0;
+  private pendingStart = 0;
+  private restarting = false;
   private idleTimer: NodeJS.Timeout | null = null;
   private aloneTimer: NodeJS.Timeout | null = null;
   onChange: () => void = () => {};
@@ -74,7 +86,7 @@ export class GuildPlayer {
 
   /** Seconds played of the current track. */
   get position(): number {
-    return Math.floor((this.resource?.playbackDuration ?? 0) / 1000);
+    return this.offset + Math.floor((this.resource?.playbackDuration ?? 0) / 1000);
   }
 
   /** Adds tracks and returns the queue position of the first one (0 means it starts now). */
@@ -89,7 +101,9 @@ export class GuildPlayer {
   private playCurrent(): void {
     const meta = this.current;
     if (!meta) return;
-    const { stream, kill } = spawnAudio(meta.url);
+    const { stream, kill } = spawnAudio(meta.url, this.pendingStart);
+    this.offset = this.pendingStart;
+    this.pendingStart = 0;
     this.kill = kill;
     this.resource = createAudioResource(stream, { inputType: StreamType.Raw, inlineVolume: true });
     this.resource.volume?.setVolume(this.volume);
@@ -101,7 +115,16 @@ export class GuildPlayer {
     this.kill?.();
     this.kill = null;
     this.resource = null;
+    if (this.restarting) {
+      this.restarting = false;
+      this.playCurrent();
+      return;
+    }
     const done = this.queue.shift();
+    if (done) {
+      this.history.push(done);
+      if (this.history.length > 50) this.history.shift();
+    }
     if (done && this.loop) this.queue.push(done);
     if (this.queue.length) this.playCurrent();
     else {
@@ -123,6 +146,37 @@ export class GuildPlayer {
     } else if (!this.aloneTimer) {
       this.aloneTimer = setTimeout(() => this.destroy(), ALONE_LEAVE_MS);
     }
+  }
+
+  /** Restarts the current track from the given second. */
+  seek(sec: number): void {
+    if (!this.current) throw new Error('Nothing is playing');
+    this.pendingStart = Math.max(0, Math.floor(sec));
+    this.restarting = true;
+    this.player.stop(true);
+  }
+
+  previous(): Meta {
+    const prev = this.history.pop();
+    if (!prev) throw new Error('No previous track');
+    this.clearIdle();
+    this.queue.unshift(prev);
+    this.pendingStart = 0;
+    this.restarting = true;
+    // With nothing playing there is no Idle event to wait for.
+    if (this.queue.length === 1) this.advance();
+    else this.player.stop(true);
+    return prev;
+  }
+
+  snapshot(): Snapshot {
+    return { channelId: this.channelId, queue: this.queue, volume: this.volume, loop: this.loop, position: this.position };
+  }
+
+  /** Re-queues a saved session and resumes the first track where it stopped. */
+  restore(queue: Meta[], position: number): void {
+    this.pendingStart = position;
+    this.add(...queue);
   }
 
   skip(): void {
@@ -161,6 +215,7 @@ export class GuildPlayer {
     this.clearIdle();
     this.setAlone(false);
     this.queue = [];
+    this.history = [];
     this.loop = false;
     this.player.removeAllListeners(AudioPlayerStatus.Idle);
     this.player.stop(true);

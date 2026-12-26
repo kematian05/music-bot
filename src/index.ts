@@ -15,8 +15,9 @@ import {
   Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
-import { GuildPlayer } from './player.js';
+import { Meta, MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
+import { GuildPlayer, Snapshot } from './player.js';
+import { loadJson, saveJson } from './store.js';
 import { fmt, nowPlaying, queueEmbed } from './ui.js';
 
 const token = process.env.DISCORD_TOKEN;
@@ -49,6 +50,28 @@ const commands = [
     ),
   new SlashCommandBuilder().setName('nowplaying').setDescription('Show the current track with a live progress bar'),
   new SlashCommandBuilder().setName('queue').setDescription('Show the queue'),
+  new SlashCommandBuilder()
+    .setName('seek')
+    .setDescription('Jump to a time in the current track')
+    .addStringOption((o) => o.setName('time').setDescription('e.g. 1:30, 90, 1:02:03').setRequired(true)),
+  new SlashCommandBuilder().setName('replay').setDescription('Restart the current track'),
+  new SlashCommandBuilder().setName('previous').setDescription('Go back to the previous track'),
+  new SlashCommandBuilder()
+    .setName('playlist')
+    .setDescription('Your saved playlists')
+    .addSubcommand((c) =>
+      c.setName('save').setDescription('Save the current queue as a playlist')
+        .addStringOption((o) => o.setName('name').setDescription('Playlist name').setRequired(true).setMaxLength(40)),
+    )
+    .addSubcommand((c) =>
+      c.setName('play').setDescription('Queue one of your playlists')
+        .addStringOption((o) => o.setName('name').setDescription('Playlist name').setRequired(true).setAutocomplete(true)),
+    )
+    .addSubcommand((c) => c.setName('list').setDescription('Show your playlists'))
+    .addSubcommand((c) =>
+      c.setName('delete').setDescription('Delete a playlist')
+        .addStringOption((o) => o.setName('name').setDescription('Playlist name').setRequired(true).setAutocomplete(true)),
+    ),
   new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),
   new SlashCommandBuilder().setName('pause').setDescription('Pause playback'),
   new SlashCommandBuilder().setName('resume').setDescription('Resume playback'),
@@ -75,6 +98,43 @@ function needPlayer(guild: string): GuildPlayer {
 /** Controls only work for people in the bot's voice channel. */
 function sameChannel(member: GuildMember | null | undefined, p: GuildPlayer): void {
   if (member?.voice.channelId !== p.channelId) throw new Error('Join the bot\'s voice channel to do that');
+}
+
+type PlaylistStore = Record<string, Record<string, Meta[]>>;
+const playlists = loadJson<PlaylistStore>('playlists.json', {});
+
+/** Accepts 90, 1:30 or 1:02:03 and returns seconds. */
+function parseTime(input: string): number {
+  const parts = input.trim().split(':').map(Number);
+  if (!parts.length || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    throw new Error('Use a time like 90, 1:30 or 1:02:03');
+  }
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+function saveSessions(): void {
+  const out: Record<string, Snapshot> = {};
+  for (const [gid, p] of players) if (p.queue.length) out[gid] = p.snapshot();
+  saveJson('sessions.json', out);
+}
+
+async function restoreSessions(): Promise<void> {
+  const saved = loadJson<Record<string, Snapshot>>('sessions.json', {});
+  for (const [gid, snap] of Object.entries(saved)) {
+    try {
+      const guild = await client.guilds.fetch(gid);
+      const channel = await guild.channels.fetch(snap.channelId);
+      if (!channel?.isVoiceBased() || channel.members.filter((m) => !m.user.bot).size === 0) continue;
+      const p = await GuildPlayer.create(channel, () => players.delete(gid));
+      players.set(gid, p);
+      p.setVolume(snap.volume);
+      p.loop = snap.loop;
+      p.restore(snap.queue, snap.position);
+      console.log(`restored ${snap.queue.length} tracks in ${guild.name}`);
+    } catch (e) {
+      console.error(`could not restore ${gid}:`, (e as Error).message);
+    }
+  }
 }
 
 const READ_ONLY = new Set(['nowplaying', 'queue']);
@@ -111,7 +171,7 @@ async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer
 async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
   const gid = i.guildId!;
   const cmd = i.commandName;
-  if (cmd !== 'play' && cmd !== 'search' && !READ_ONLY.has(cmd)) sameChannel(i.member as GuildMember, needPlayer(gid));
+  if (cmd !== 'play' && cmd !== 'search' && cmd !== 'playlist' && !READ_ONLY.has(cmd)) sameChannel(i.member as GuildMember, needPlayer(gid));
   switch (i.commandName) {
     case 'play': {
       await i.deferReply();
@@ -227,6 +287,65 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       await i.reply({ embeds: [queueEmbed(p)] });
       return;
     }
+    case 'seek': {
+      const p = needPlayer(gid);
+      const sec = parseTime(i.options.getString('time', true));
+      const total = p.current?.duration;
+      if (total && sec >= total) throw new Error(`That track is only ${fmt(total)} long`);
+      p.seek(sec);
+      await i.reply(`⏩ Jumped to \`${fmt(sec)}\``);
+      return;
+    }
+    case 'replay':
+      needPlayer(gid).seek(0);
+      await i.reply('🔄 Restarted');
+      return;
+    case 'previous': {
+      const prev = needPlayer(gid).previous();
+      await i.reply(`⏮ Back to **${prev.title}**`);
+      return;
+    }
+    case 'playlist': {
+      const uid = i.user.id;
+      const sub = i.options.getSubcommand();
+      const mine = (playlists[uid] ??= {});
+      if (sub === 'list') {
+        const names = Object.entries(mine);
+        if (!names.length) throw new Error('You have no playlists. Use /playlist save');
+        const text = names.map(([n, t]) => `**${n}** — ${t.length} tracks`).join('\n');
+        await i.reply({ embeds: [new EmbedBuilder().setTitle('Your playlists').setDescription(text).setColor(0x5865f2)], ephemeral: true });
+        return;
+      }
+      const name = i.options.getString('name', true).trim();
+      if (sub === 'save') {
+        const p = needPlayer(gid);
+        sameChannel(i.member as GuildMember, p);
+        if (!p.queue.length) throw new Error('The queue is empty');
+        if (!mine[name] && Object.keys(mine).length >= 25) throw new Error('You can keep up to 25 playlists');
+        mine[name] = p.queue.map(({ title, url, duration, thumbnail }) => ({ title, url, duration, thumbnail, by: i.user.username }));
+        saveJson('playlists.json', playlists);
+        await i.reply(`💾 Saved **${name}** (${p.queue.length} tracks)`);
+        return;
+      }
+      const list = mine[name];
+      if (!list) throw new Error(`No playlist named "${name}"`);
+      if (sub === 'delete') {
+        delete mine[name];
+        saveJson('playlists.json', playlists);
+        await i.reply(`🗑 Deleted **${name}**`);
+        return;
+      }
+      await i.deferReply();
+      const p = await ensurePlayer(i);
+      const pos = p.add(...list.map((t) => ({ ...t, by: i.user.username })));
+      await i.editReply(`➕ Queued **${name}** (${list.length} tracks)`);
+      if (pos === 0) {
+        await new Promise((r) => setTimeout(r, 800));
+        const ui = nowPlaying(p);
+        if (ui) track(await i.followUp(ui), p);
+      }
+      return;
+    }
     case 'skip':
       needPlayer(gid).skip();
       await i.reply('⏭ Skipped');
@@ -288,17 +407,29 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
   switch (i.customId) {
     case 'np_pause': p.togglePause(); break;
     case 'np_skip': p.skip(); break;
+    case 'np_prev':
+      try { p.previous(); } catch (e) {
+        await i.reply({ content: `⚠️ ${(e as Error).message}`, ephemeral: true });
+        return;
+      }
+      break;
     case 'np_loop': p.loop = !p.loop; break;
     case 'np_stop': p.destroy(); break;
   }
   // Skip needs a moment before the next track is current.
-  if (i.customId === 'np_skip') await new Promise((r) => setTimeout(r, 800));
+  if (i.customId === 'np_skip' || i.customId === 'np_prev') await new Promise((r) => setTimeout(r, 800));
   const ui = nowPlaying(p);
   if (ui) await i.update(ui);
   else await i.update({ embeds: [new EmbedBuilder().setDescription('⏹ Playback finished').setColor(0x747f8d)], components: [] });
 }
 
 client.on('interactionCreate', async (i) => {
+  if (i.isAutocomplete() && i.commandName === 'playlist') {
+    const typed = i.options.getFocused().toLowerCase();
+    const names = Object.keys(playlists[i.user.id] ?? {}).filter((n) => n.toLowerCase().includes(typed));
+    await i.respond(names.slice(0, 25).map((n) => ({ name: n, value: n }))).catch(() => {});
+    return;
+  }
   if (i.isAutocomplete()) {
     const q = i.options.getFocused().trim();
     if (q.length < 2 || q.startsWith('http')) return void i.respond([]).catch(() => {});
@@ -334,7 +465,16 @@ client.once('clientReady', async (c) => {
     : Routes.applicationCommands(c.user.id);
   await rest.put(route, { body: commands });
   console.log(`Logged in as ${c.user.tag}, ${commands.length} commands registered`);
+  await restoreSessions();
+  setInterval(saveSessions, 10_000);
 });
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    saveSessions();
+    process.exit(0);
+  });
+}
 
 process.on('unhandledRejection', (e) => console.error('unhandled:', e));
 client.login(token);

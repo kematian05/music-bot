@@ -30,6 +30,7 @@ export function nowPlaying(p: GuildPlayer) {
   if (m.thumbnail) embed.setThumbnail(m.thumbnail);
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId('np_prev').setLabel('⏮').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('np_pause').setLabel(p.paused ? '▶ Resume' : '⏸ Pause').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('np_skip').setLabel('⏭ Skip').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
