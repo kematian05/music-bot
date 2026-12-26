@@ -1,26 +1,28 @@
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
-use lavalink_rs::{model::events, prelude::*};
 use poise::serenity_prelude as serenity;
-use songbird::SerenityInit;
+use songbird::{input::YoutubeDl, SerenityInit};
+use uuid::Uuid;
 
 struct Data {
-    lavalink: LavalinkClient,
     songbird: Arc<songbird::Songbird>,
+    http: reqwest::Client,
+    titles: Mutex<HashMap<Uuid, String>>,
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, Data, Error>;
 
-/// Join the caller's voice channel and create a Lavalink player.
-async fn join(ctx: Context<'_>) -> Result<PlayerContext, Error> {
+/// Join the caller's voice channel (or reuse the existing call).
+async fn join(ctx: Context<'_>) -> Result<Arc<tokio::sync::Mutex<songbird::Call>>, Error> {
     let guild_id = ctx.guild_id().ok_or("Use this in a server")?;
-    let data = ctx.data();
-
-    if let Some(p) = data.lavalink.get_player_context(guild_id) {
-        return Ok(p);
+    let manager = &ctx.data().songbird;
+    if let Some(call) = manager.get(guild_id) {
+        return Ok(call);
     }
-
     let channel_id = {
         let guild = ctx.guild().ok_or("Guild not cached")?;
         guild
@@ -29,80 +31,60 @@ async fn join(ctx: Context<'_>) -> Result<PlayerContext, Error> {
             .and_then(|vs| vs.channel_id)
             .ok_or("Join a voice channel first")?
     };
-
-    let (info, _) = data.songbird.join_gateway(guild_id, channel_id).await?;
-    let player = data
-        .lavalink
-        .create_player_context(guild_id, info)
-        .await?;
-    Ok(player)
+    Ok(manager.join(guild_id, channel_id).await?)
 }
 
-fn fmt_ms(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
+fn call(ctx: Context<'_>) -> Option<Arc<tokio::sync::Mutex<songbird::Call>>> {
+    ctx.data().songbird.get(ctx.guild_id()?)
 }
 
-/// Play a song, link or playlist (YouTube, Spotify, SoundCloud, ...).
+#[derive(poise::ChoiceParameter)]
+enum Source {
+    YouTube,
+    SoundCloud,
+}
+
+/// Play a song or link (YouTube, SoundCloud, and anything yt-dlp supports).
 #[poise::command(slash_command, guild_only)]
-async fn play(ctx: Context<'_>, #[description = "Search or URL"] query: String) -> Result<(), Error> {
+async fn play(
+    ctx: Context<'_>,
+    #[description = "Search or URL"] query: String,
+    #[description = "Where to search (default YouTube)"] source: Option<Source>,
+) -> Result<(), Error> {
     ctx.defer().await?;
-    let guild_id = ctx.guild_id().unwrap();
-    let player = join(ctx).await?;
+    let call = join(ctx).await?;
 
-    let query = if query.starts_with("http") {
+    let target = if query.starts_with("http") {
         query
     } else {
-        SearchEngines::YouTube.to_query(&query)?
-    };
-
-    let loaded = ctx.data().lavalink.load_tracks(guild_id, &query).await?;
-
-    let (tracks, msg): (Vec<TrackInQueue>, String) = match loaded.data {
-        Some(TrackLoadData::Track(t)) => {
-            let m = format!("Queued **{}** by {}", t.info.title, t.info.author);
-            (vec![t.into()], m)
-        }
-        Some(TrackLoadData::Search(mut v)) if !v.is_empty() => {
-            let t = v.remove(0);
-            let m = format!("Queued **{}** by {}", t.info.title, t.info.author);
-            (vec![t.into()], m)
-        }
-        Some(TrackLoadData::Playlist(p)) => {
-            let m = format!("Queued playlist **{}** ({} tracks)", p.info.name, p.tracks.len());
-            (p.tracks.into_iter().map(Into::into).collect(), m)
-        }
-        Some(TrackLoadData::Error(e)) => {
-            ctx.say(format!("Load failed: {}", e.message)).await?;
-            return Ok(());
-        }
-        _ => {
-            ctx.say("Nothing found").await?;
-            return Ok(());
+        match source.unwrap_or(Source::YouTube) {
+            Source::YouTube => format!("ytsearch1:{query}"),
+            Source::SoundCloud => format!("scsearch1:{query}"),
         }
     };
 
-    for t in tracks {
-        player.queue(t)?;
+    let mut src = YoutubeDl::new(ctx.data().http.clone(), target);
+    let meta = {
+        use songbird::input::Compose;
+        src.aux_metadata().await
     }
+    .map_err(|e| format!("Could not load that: {e}"))?;
+    let title = meta.title.unwrap_or_else(|| "Unknown".into());
+    let handle = call.lock().await.enqueue_input(src.into()).await;
+    ctx.data().titles.lock().unwrap().insert(handle.uuid(), title.clone());
 
-    // Starts playback if idle; no-op effect if something is already playing.
-    if player.get_player().await?.track.is_none() && player.get_queue().get_count().await? > 0 {
-        player.skip()?;
-    }
-
-    ctx.say(msg).await?;
+    ctx.say(format!("Queued **{title}**")).await?;
     Ok(())
 }
 
 /// Skip the current track.
 #[poise::command(slash_command, guild_only)]
 async fn skip(ctx: Context<'_>) -> Result<(), Error> {
-    let Some(p) = ctx.data().lavalink.get_player_context(ctx.guild_id().unwrap()) else {
+    let Some(call) = call(ctx) else {
         ctx.say("Not playing").await?;
         return Ok(());
     };
-    p.skip()?;
+    call.lock().await.queue().skip()?;
     ctx.say("Skipped").await?;
     Ok(())
 }
@@ -110,70 +92,56 @@ async fn skip(ctx: Context<'_>) -> Result<(), Error> {
 /// Pause or resume.
 #[poise::command(slash_command, guild_only)]
 async fn pause(ctx: Context<'_>) -> Result<(), Error> {
-    let Some(p) = ctx.data().lavalink.get_player_context(ctx.guild_id().unwrap()) else {
+    let Some(call) = call(ctx) else {
         ctx.say("Not playing").await?;
         return Ok(());
     };
-    let paused = p.get_player().await?.paused;
-    p.set_pause(!paused).await?;
-    ctx.say(if paused { "Resumed" } else { "Paused" }).await?;
-    Ok(())
-}
-
-/// Set volume (0-200).
-#[poise::command(slash_command, guild_only)]
-async fn volume(ctx: Context<'_>, #[min = 0] #[max = 200] level: u16) -> Result<(), Error> {
-    let Some(p) = ctx.data().lavalink.get_player_context(ctx.guild_id().unwrap()) else {
-        ctx.say("Not playing").await?;
+    let current = call.lock().await.queue().current();
+    let Some(track) = current else {
+        ctx.say("Nothing is playing").await?;
         return Ok(());
     };
-    p.set_volume(level).await?;
-    ctx.say(format!("Volume {level}")).await?;
+    if track.get_info().await?.playing == songbird::tracks::PlayMode::Pause {
+        track.play()?;
+        ctx.say("Resumed").await?;
+    } else {
+        track.pause()?;
+        ctx.say("Paused").await?;
+    }
     Ok(())
 }
 
-/// Show the current track and the queue.
+/// Show the queue.
 #[poise::command(slash_command, guild_only)]
 async fn queue(ctx: Context<'_>) -> Result<(), Error> {
-    let Some(p) = ctx.data().lavalink.get_player_context(ctx.guild_id().unwrap()) else {
+    let Some(call) = call(ctx) else {
         ctx.say("Not playing").await?;
         return Ok(());
     };
+    let tracks = call.lock().await.queue().current_queue();
     let mut out = String::new();
-    if let Some(t) = p.get_player().await?.track {
-        out += &format!("Now: **{}** ({})\n", t.info.title, fmt_ms(t.info.length));
+    {
+        let titles = ctx.data().titles.lock().unwrap();
+        for (i, t) in tracks.iter().take(15).enumerate() {
+            let name = titles.get(&t.uuid()).map(String::as_str).unwrap_or("?");
+            out += &if i == 0 { format!("Now: **{name}**\n") } else { format!("{i}. {name}\n") };
+        }
     }
-    for (i, t) in p.get_queue().get_queue().await?.iter().take(15).enumerate() {
-        out += &format!("{}. {} ({})\n", i + 1, t.track.info.title, fmt_ms(t.track.info.length));
-    }
-    if out.is_empty() {
-        out = "Queue is empty".into();
-    }
-    ctx.say(out).await?;
+    ctx.say(if out.is_empty() { "Queue is empty".into() } else { out }).await?;
     Ok(())
 }
 
 /// Stop playback, clear the queue and leave.
-#[poise::command(slash_command, guild_only, aliases("leave"))]
+#[poise::command(slash_command, guild_only)]
 async fn stop(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = ctx.guild_id().unwrap();
-    let data = ctx.data();
-    if let Some(p) = data.lavalink.get_player_context(guild_id) {
-        p.get_queue().clear()?;
+    if let Some(call) = call(ctx) {
+        call.lock().await.queue().stop();
     }
-    data.lavalink.delete_player(guild_id).await?;
-    data.songbird.remove(guild_id).await?;
+    ctx.data().songbird.remove(guild_id).await?;
+    ctx.data().titles.lock().unwrap().clear();
     ctx.say("Stopped").await?;
     Ok(())
-}
-
-fn on_track_start() -> events::Events {
-    events::Events {
-        track_start: Some(|_, _, e| {
-            Box::pin(async move { println!("Now playing in {:?}", e.guild_id) })
-        }),
-        ..Default::default()
-    }
 }
 
 #[tokio::main]
@@ -182,8 +150,6 @@ async fn main() -> Result<(), Error> {
     tracing_subscriber::fmt::init();
 
     let token = std::env::var("DISCORD_TOKEN")?;
-    let ll_host = std::env::var("LAVALINK_HOST").unwrap_or_else(|_| "127.0.0.1:2333".into());
-    let ll_pass = std::env::var("LAVALINK_PASSWORD")?;
     let guild: Option<u64> = std::env::var("GUILD_ID").ok().and_then(|g| g.parse().ok());
 
     let songbird = songbird::Songbird::serenity();
@@ -191,26 +157,11 @@ async fn main() -> Result<(), Error> {
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
-            commands: vec![play(), skip(), pause(), volume(), queue(), stop()],
+            commands: vec![play(), skip(), pause(), queue(), stop()],
             ..Default::default()
         })
-        .setup(move |ctx, ready, framework| {
+        .setup(move |ctx, _ready, framework| {
             Box::pin(async move {
-                let node = NodeBuilder {
-                    hostname: ll_host,
-                    is_ssl: false,
-                    events: events::Events::default(),
-                    password: ll_pass,
-                    user_id: ready.user.id.into(),
-                    session_id: None,
-                };
-                let lavalink = LavalinkClient::new(
-                    on_track_start(),
-                    vec![node],
-                    NodeDistributionStrategy::new(),
-                )
-                .await;
-
                 // Guild commands update instantly; global ones can take up to an hour.
                 match guild {
                     Some(g) => {
@@ -223,7 +174,7 @@ async fn main() -> Result<(), Error> {
                     }
                     None => poise::builtins::register_globally(ctx, &framework.options().commands).await?,
                 }
-                Ok(Data { lavalink, songbird: sb })
+                Ok(Data { songbird: sb, http: reqwest::Client::new(), titles: Default::default() })
             })
         })
         .build();
