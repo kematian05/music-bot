@@ -13,6 +13,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
 import { Meta, spawnAudio } from './audio.js';
+import { updateYtDlp } from './update.js';
 
 const IDLE_LEAVE_MS = 3 * 60_000;
 const ALONE_LEAVE_MS = 60_000;
@@ -34,6 +35,11 @@ export class GuildPlayer {
   private player: AudioPlayer;
   private resource: AudioResource | null = null;
   private kill: (() => void) | null = null;
+  private lastError: () => string = () => '';
+  private userStop = false;
+  private attempts = 0;
+  /** Called with a short message when a track fails or is skipped automatically. */
+  notify: (msg: string) => void = () => {};
   private offset = 0;
   private pendingStart = 0;
   private restarting = false;
@@ -101,7 +107,9 @@ export class GuildPlayer {
   private playCurrent(): void {
     const meta = this.current;
     if (!meta) return;
-    const { stream, kill } = spawnAudio(meta.url, this.pendingStart);
+    this.userStop = false;
+    const { stream, kill, lastError } = spawnAudio(meta.url, this.pendingStart);
+    this.lastError = lastError;
     this.offset = this.pendingStart;
     this.pendingStart = 0;
     this.kill = kill;
@@ -112,9 +120,27 @@ export class GuildPlayer {
   }
 
   private advance(): void {
+    const playedMs = this.resource?.playbackDuration ?? 0;
+    const userStop = this.userStop;
+    this.userStop = false;
     this.kill?.();
     this.kill = null;
     this.resource = null;
+
+    // A track that dies in its first seconds without anyone asking for it is a failure.
+    if (!this.restarting && !userStop && this.current && playedMs < 2500 && (this.current.duration ?? 99) > 5) {
+      const reason = this.lastError() || 'the stream ended immediately';
+      if (this.attempts < 1) {
+        this.attempts++;
+        this.notify(`⚠️ **${this.current.title}** failed (${reason}). Retrying…`);
+        updateYtDlp('playback failure');
+        setTimeout(() => this.current && this.playCurrent(), 1500);
+        return;
+      }
+      this.notify(`⏭ Skipped **${this.current.title}**: ${reason}`);
+    }
+    this.attempts = 0;
+
     if (this.restarting) {
       this.restarting = false;
       this.playCurrent();
@@ -152,6 +178,7 @@ export class GuildPlayer {
   seek(sec: number): void {
     if (!this.current) throw new Error('Nothing is playing');
     this.pendingStart = Math.max(0, Math.floor(sec));
+    this.userStop = true;
     this.restarting = true;
     this.player.stop(true);
   }
@@ -162,6 +189,7 @@ export class GuildPlayer {
     this.clearIdle();
     this.queue.unshift(prev);
     this.pendingStart = 0;
+    this.userStop = true;
     this.restarting = true;
     // With nothing playing there is no Idle event to wait for.
     if (this.queue.length === 1) this.advance();
@@ -181,6 +209,7 @@ export class GuildPlayer {
 
   skip(): void {
     if (!this.current) return;
+    this.userStop = true;
     this.player.stop(true);
   }
 

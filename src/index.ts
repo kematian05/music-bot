@@ -9,6 +9,7 @@ import {
   Client,
   EmbedBuilder,
   GatewayIntentBits,
+  PermissionFlagsBits,
   GuildMember,
   Message,
   REST,
@@ -18,6 +19,7 @@ import {
 import { Meta, MAX_PLAYLIST, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
 import { GuildPlayer, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
+import { scheduleYtDlpUpdates } from './update.js';
 import { fmt, nowPlaying, queueEmbed } from './ui.js';
 
 const token = process.env.DISCORD_TOKEN;
@@ -72,6 +74,16 @@ const commands = [
       c.setName('delete').setDescription('Delete a playlist')
         .addStringOption((o) => o.setName('name').setDescription('Playlist name').setRequired(true).setAutocomplete(true)),
     ),
+  new SlashCommandBuilder()
+    .setName('dj')
+    .setDescription('Restrict skip/stop/volume/etc. to a role (server managers only)')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((c) =>
+      c.setName('set').setDescription('Set the DJ role')
+        .addRoleOption((o) => o.setName('role').setDescription('Role allowed to control the bot').setRequired(true)),
+    )
+    .addSubcommand((c) => c.setName('clear').setDescription('Remove the DJ role so everyone in the channel can control the bot'))
+    .addSubcommand((c) => c.setName('show').setDescription('Show the current DJ role')),
   new SlashCommandBuilder().setName('skip').setDescription('Skip the current track'),
   new SlashCommandBuilder().setName('pause').setDescription('Pause playback'),
   new SlashCommandBuilder().setName('resume').setDescription('Resume playback'),
@@ -137,6 +149,21 @@ async function restoreSessions(): Promise<void> {
   }
 }
 
+const settings = loadJson<Record<string, { djRole?: string }>>('settings.json', {});
+
+/** Commands that change what is playing for everyone; limited to the DJ role when one is set. */
+const DJ_ONLY = new Set(['skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous']);
+const DJ_BUTTONS = new Set(['np_skip', 'np_stop', 'np_prev']);
+
+function checkDj(member: GuildMember, p: GuildPlayer): void {
+  const role = settings[member.guild.id]?.djRole;
+  if (!role) return;
+  if (member.roles.cache.has(role) || member.permissions.has(PermissionFlagsBits.ManageGuild)) return;
+  const humans = member.voice.channel?.members.filter((m) => !m.user.bot).size ?? 0;
+  if (humans <= 1 && member.voice.channelId === p.channelId) return;
+  throw new Error('Only the DJ role can do that');
+}
+
 const READ_ONLY = new Set(['nowplaying', 'queue']);
 
 /** Keeps the panel message fresh until playback ends or the message disappears. */
@@ -157,13 +184,16 @@ function track(msg: Message, p: GuildPlayer): void {
 
 async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer> {
   const existing = players.get(i.guildId!);
+  const channelForNotices = i.channel?.isSendable() ? i.channel : null;
   if (existing) {
     sameChannel(i.member as GuildMember, existing);
+    if (channelForNotices) existing.notify = (m) => void channelForNotices.send(m).catch(() => {});
     return existing;
   }
   const channel = (i.member as GuildMember).voice.channel;
   if (!channel) throw new Error('Join a voice channel first');
   const p = await GuildPlayer.create(channel, () => players.delete(i.guildId!));
+  if (channelForNotices) p.notify = (m) => void channelForNotices.send(m).catch(() => {});
   players.set(i.guildId!, p);
   return p;
 }
@@ -171,7 +201,11 @@ async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer
 async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
   const gid = i.guildId!;
   const cmd = i.commandName;
-  if (cmd !== 'play' && cmd !== 'search' && cmd !== 'playlist' && !READ_ONLY.has(cmd)) sameChannel(i.member as GuildMember, needPlayer(gid));
+  if (cmd !== 'play' && cmd !== 'search' && cmd !== 'playlist' && cmd !== 'dj' && !READ_ONLY.has(cmd)) {
+    const p = needPlayer(gid);
+    sameChannel(i.member as GuildMember, p);
+    if (DJ_ONLY.has(cmd)) checkDj(i.member as GuildMember, p);
+  }
   switch (i.commandName) {
     case 'play': {
       await i.deferReply();
@@ -346,6 +380,23 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       }
       return;
     }
+    case 'dj': {
+      const sub = i.options.getSubcommand();
+      const cfg = (settings[gid] ??= {});
+      if (sub === 'set') {
+        const role = i.options.getRole('role', true);
+        cfg.djRole = role.id;
+        saveJson('settings.json', settings);
+        await i.reply(`🎧 DJ role set to <@&${role.id}>. Others can still play, pause and loop.`);
+      } else if (sub === 'clear') {
+        delete cfg.djRole;
+        saveJson('settings.json', settings);
+        await i.reply('DJ role removed');
+      } else {
+        await i.reply(cfg.djRole ? `🎧 DJ role: <@&${cfg.djRole}>` : 'No DJ role set');
+      }
+      return;
+    }
     case 'skip':
       needPlayer(gid).skip();
       await i.reply('⏭ Skipped');
@@ -403,6 +454,14 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
   if ((i.member as GuildMember).voice.channelId !== p.channelId) {
     await i.reply({ content: '⚠️ Join the bot\'s voice channel to use these buttons', ephemeral: true });
     return;
+  }
+  if (DJ_BUTTONS.has(i.customId)) {
+    try {
+      checkDj(i.member as GuildMember, p);
+    } catch (e) {
+      await i.reply({ content: `⚠️ ${(e as Error).message}`, ephemeral: true });
+      return;
+    }
   }
   switch (i.customId) {
     case 'np_pause': p.togglePause(); break;
@@ -465,6 +524,7 @@ client.once('clientReady', async (c) => {
     : Routes.applicationCommands(c.user.id);
   await rest.put(route, { body: commands });
   console.log(`Logged in as ${c.user.tag}, ${commands.length} commands registered`);
+  scheduleYtDlpUpdates();
   await restoreSessions();
   setInterval(saveSessions, 10_000);
 });

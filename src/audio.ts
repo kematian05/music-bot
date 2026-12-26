@@ -39,9 +39,13 @@ export async function resolve(target: string, by: string): Promise<Meta> {
 }
 
 /** yt-dlp downloads the best audio, ffmpeg decodes it to raw PCM (also handles HLS streams). */
-export function spawnAudio(url: string, startSec = 0): { stream: Readable; kill: () => void } {
+export function spawnAudio(url: string, startSec = 0): { stream: Readable; kill: () => void; lastError: () => string } {
   const ytdlp = spawn('yt-dlp', ['-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url], {
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let errText = '';
+  ytdlp.stderr.on('data', (d: Buffer) => {
+    errText = (errText + d.toString()).slice(-600);
   });
   const ffmpeg = spawn(
     'ffmpeg',
@@ -56,7 +60,8 @@ export function spawnAudio(url: string, startSec = 0): { stream: Readable; kill:
     for (const p of [ytdlp, ffmpeg] as ChildProcess[]) if (!p.killed) p.kill('SIGKILL');
   };
   ffmpeg.on('close', kill);
-  return { stream: ffmpeg.stdout, kill };
+  const lastError = () => errText.trim().split('\n').filter(Boolean).pop()?.replace(/^ERROR:\s*/, '') ?? '';
+  return { stream: ffmpeg.stdout, kill, lastError };
 }
 
 export const MAX_PLAYLIST = 100;
