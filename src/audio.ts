@@ -1,11 +1,44 @@
 import { ChildProcess, execFile, spawn } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Readable } from 'node:stream';
 
 const run = promisify(execFile);
 
-/** yt-dlp needs a JS runtime to solve YouTube's challenges. */
-const ytdlpFlags = (_target: string): string[] => ['--js-runtimes', 'node'];
+const COOKIES = join(process.env.DATA_DIR ?? 'data', 'cookies.txt');
+const isYoutube = (t: string) => /^(ytm?search\d*:|https?:\/\/(www\.|music\.|m\.)?(youtube\.com|youtu\.be))/.test(t);
+
+/**
+ * yt-dlp flags for a target: a JS runtime for YouTube's challenges, plus the cookies file for YouTube only.
+ * yt-dlp rewrites its cookie file on exit, so every process gets its own copy (call done() when it exits).
+ */
+function ytdlpFlags(target: string): { args: string[]; done: () => void } {
+  const args = ['--js-runtimes', 'node'];
+  if (!isYoutube(target) || !existsSync(COOKIES)) return { args, done: () => {} };
+  const dir = mkdtempSync(join(tmpdir(), 'ytck-'));
+  const copy = join(dir, 'cookies.txt');
+  copyFileSync(COOKIES, copy);
+  return { args: [...args, '--cookies', copy], done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/** Runs yt-dlp with the right flags for the target. */
+async function ytdlp(target: string, args: string[], opts: { timeout: number; maxBuffer?: number }) {
+  const f = ytdlpFlags(target);
+  try {
+    return await run('yt-dlp', [...f.args, ...args], opts);
+  } finally {
+    f.done();
+  }
+}
+
+/** Adds a plain-language hint when YouTube is blocking the server. */
+function friendly(msg: string): string {
+  return /sign in to confirm|not a bot/i.test(msg)
+    ? `${msg}\nYouTube is blocking this server. Upload fresh cookies (see README), or use SoundCloud.`
+    : msg;
+}
 
 export interface Meta {
   title: string;
@@ -18,8 +51,7 @@ export interface Meta {
 /** Ask yt-dlp for the first match's details. */
 export async function resolve(target: string, by: string): Promise<Meta> {
   try {
-    const { stdout } = await run('yt-dlp', [
-      ...ytdlpFlags(target),
+    const { stdout } = await ytdlp(target, [
       '--no-playlist', '--playlist-items', '1',
       '--print', '%(title)s', '--print', '%(webpage_url)s',
       '--print', '%(duration)s', '--print', '%(thumbnail)s',
@@ -38,7 +70,7 @@ export async function resolve(target: string, by: string): Promise<Meta> {
   } catch (e) {
     const err = e as { stderr?: string; message: string };
     const last = (err.stderr ?? err.message).trim().split('\n').pop();
-    throw new Error(`Could not load that: ${last}`);
+    throw new Error(friendly(`Could not load that: ${last}`));
   }
 }
 
@@ -49,13 +81,15 @@ export function spawnAudio(
   filter = '',
   lowPriority = false,
 ): { stream: Readable; kill: () => void; lastError: () => string } {
-  const args = [...ytdlpFlags(url), '-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url];
+  const flags = ytdlpFlags(url);
+  const args = [...flags.args, '-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url];
   // Prefetching runs niced so it never competes with the track that is playing.
   const ytdlp = (lowPriority ? spawn('nice', ['-n', '19', 'yt-dlp', ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
   }) : spawn('yt-dlp', args, {
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
+  ytdlp.on('close', flags.done);
   let errText = '';
   ytdlp.stderr.on('data', (d: Buffer) => {
     errText = (errText + d.toString()).slice(-600);
@@ -73,7 +107,7 @@ export function spawnAudio(
     for (const p of [ytdlp, ffmpeg] as ChildProcess[]) if (!p.killed) p.kill('SIGKILL');
   };
   ffmpeg.on('close', kill);
-  const lastError = () => errText.trim().split('\n').filter(Boolean).pop()?.replace(/^ERROR:\s*/, '') ?? '';
+  const lastError = () => friendly(errText.trim().split('\n').filter(Boolean).pop()?.replace(/^ERROR:\s*/, '') ?? '');
   return { stream: ffmpeg.stdout, kill, lastError };
 }
 
@@ -90,8 +124,7 @@ export function isPlaylistUrl(q: string): boolean {
 /** Lists a playlist's tracks without resolving each one (fast). */
 export async function resolvePlaylist(url: string, by: string): Promise<{ title: string; tracks: Meta[] }> {
   try {
-    const { stdout } = await run('yt-dlp', [
-      ...ytdlpFlags(url),
+    const { stdout } = await ytdlp(url, [
       '--flat-playlist', '--playlist-end', String(MAX_PLAYLIST),
       '--print', '%(playlist_title)s|%(title)s|%(url)s|%(duration)s|%(thumbnails.-1.url)s',
       url,
@@ -109,7 +142,7 @@ export async function resolvePlaylist(url: string, by: string): Promise<{ title:
     return { title, tracks };
   } catch (e) {
     const err = e as { stderr?: string; message: string };
-    throw new Error(`Could not load that playlist: ${(err.stderr ?? err.message).trim().split('\n').pop()}`);
+    throw new Error(friendly(`Could not load that playlist: ${(err.stderr ?? err.message).trim().split('\n').pop()}`));
   }
 }
 
@@ -121,8 +154,7 @@ export interface SearchHit extends Meta {
 export async function search(query: string, source: 'yt' | 'sc', by: string, count = 5): Promise<SearchHit[]> {
   const prefix = source === 'sc' ? 'scsearch' : 'ytsearch';
   try {
-    const { stdout } = await run('yt-dlp', [
-      ...ytdlpFlags(`${prefix}1:`),
+    const { stdout } = await ytdlp(`${prefix}1:`, [
       '--flat-playlist',
       '--print', '%(title)s|%(url)s|%(duration)s|%(uploader)s|%(thumbnails.-1.url)s',
       `${prefix}${count}:${query}`,
@@ -142,7 +174,7 @@ export async function search(query: string, source: 'yt' | 'sc', by: string, cou
     return hits;
   } catch (e) {
     const err = e as { stderr?: string; message: string };
-    throw new Error(`Search failed: ${(err.stderr ?? err.message).trim().split('\n').pop()}`);
+    throw new Error(friendly(`Search failed: ${(err.stderr ?? err.message).trim().split('\n').pop()}`));
   }
 }
 
@@ -173,8 +205,7 @@ export type FilterName = keyof typeof FILTERS;
 export async function relatedTrack(from: Meta, exclude: string[]): Promise<Meta | null> {
   const id = /[?&]v=([\w-]{11})/.exec(from.url)?.[1];
   if (!id) return null;
-  const { stdout } = await run('yt-dlp', [
-    ...ytdlpFlags(from.url),
+  const { stdout } = await ytdlp(from.url, [
     '--flat-playlist', '--playlist-items', '2-12',
     '--print', '%(title)s|%(url)s|%(duration)s|%(thumbnails.-1.url)s',
     `https://www.youtube.com/watch?v=${id}&list=RD${id}`,
