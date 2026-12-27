@@ -1,33 +1,11 @@
 import { ChildProcess, execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { connect } from 'node:net';
 import { Readable } from 'node:stream';
 
 const run = promisify(execFile);
 
-const PROXY = process.env.YTDLP_PROXY;
-const isYoutube = (t: string) => /^(ytm?search\d*:|https?:\/\/(www\.|music\.|m\.)?(youtube\.com|youtu\.be))/.test(t);
-
-/** Extra yt-dlp flags: a JS runtime for YouTube, and the home-IP proxy for YouTube targets only. */
-function ytdlpFlags(target: string): string[] {
-  const flags = ['--js-runtimes', 'node'];
-  if (PROXY && isYoutube(target)) flags.push('--proxy', PROXY);
-  return flags;
-}
-
-/** Fails fast with a clear message when the proxy tunnel is down. */
-async function checkProxy(target: string): Promise<void> {
-  if (!PROXY || !isYoutube(target)) return;
-  const { hostname, port } = new URL(PROXY);
-  await new Promise<void>((ok, fail) => {
-    const sock = connect({ host: hostname, port: Number(port) }, () => {
-      sock.destroy();
-      ok();
-    });
-    sock.setTimeout(2_000, () => sock.destroy(new Error('timeout')));
-    sock.on('error', () => fail(new Error('YouTube is unavailable: the home tunnel is offline. Try source SoundCloud, or a SoundCloud link.')));
-  });
-}
+/** yt-dlp needs a JS runtime to solve YouTube's challenges. */
+const ytdlpFlags = (_target: string): string[] => ['--js-runtimes', 'node'];
 
 export interface Meta {
   title: string;
@@ -39,7 +17,6 @@ export interface Meta {
 
 /** Ask yt-dlp for the first match's details. */
 export async function resolve(target: string, by: string): Promise<Meta> {
-  await checkProxy(target);
   try {
     const { stdout } = await run('yt-dlp', [
       ...ytdlpFlags(target),
@@ -112,7 +89,6 @@ export function isPlaylistUrl(q: string): boolean {
 
 /** Lists a playlist's tracks without resolving each one (fast). */
 export async function resolvePlaylist(url: string, by: string): Promise<{ title: string; tracks: Meta[] }> {
-  await checkProxy(url);
   try {
     const { stdout } = await run('yt-dlp', [
       ...ytdlpFlags(url),
@@ -144,7 +120,6 @@ export interface SearchHit extends Meta {
 /** Returns the top matches for a query without resolving each one. */
 export async function search(query: string, source: 'yt' | 'sc', by: string, count = 5): Promise<SearchHit[]> {
   const prefix = source === 'sc' ? 'scsearch' : 'ytsearch';
-  await checkProxy(`${prefix}1:`);
   try {
     const { stdout } = await run('yt-dlp', [
       ...ytdlpFlags(`${prefix}1:`),
@@ -198,7 +173,6 @@ export type FilterName = keyof typeof FILTERS;
 export async function relatedTrack(from: Meta, exclude: string[]): Promise<Meta | null> {
   const id = /[?&]v=([\w-]{11})/.exec(from.url)?.[1];
   if (!id) return null;
-  await checkProxy(from.url);
   const { stdout } = await run('yt-dlp', [
     ...ytdlpFlags(from.url),
     '--flat-playlist', '--playlist-items', '2-12',
