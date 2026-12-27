@@ -66,10 +66,19 @@ export async function resolve(target: string, by: string): Promise<Meta> {
 }
 
 /** yt-dlp downloads the best audio, ffmpeg decodes it to raw PCM (also handles HLS streams). */
-export function spawnAudio(url: string, startSec = 0, filter = ''): { stream: Readable; kill: () => void; lastError: () => string } {
-  const ytdlp = spawn('yt-dlp', [...ytdlpFlags(url), '-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url], {
+export function spawnAudio(
+  url: string,
+  startSec = 0,
+  filter = '',
+  lowPriority = false,
+): { stream: Readable; kill: () => void; lastError: () => string } {
+  const args = [...ytdlpFlags(url), '-q', '--no-playlist', '-f', 'ba/b', '-o', '-', url];
+  // Prefetching runs niced so it never competes with the track that is playing.
+  const ytdlp = (lowPriority ? spawn('nice', ['-n', '19', 'yt-dlp', ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  }) : spawn('yt-dlp', args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }));
   let errText = '';
   ytdlp.stderr.on('data', (d: Buffer) => {
     errText = (errText + d.toString()).slice(-600);

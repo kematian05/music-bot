@@ -40,6 +40,9 @@ export class GuildPlayer {
   private kill: (() => void) | null = null;
   private lastError: () => string = () => '';
   private userStop = false;
+  /** The next track's pipeline, started early and paused by pipe backpressure until it is needed. */
+  private prefetched: { url: string; filter: FilterName; audio: ReturnType<typeof spawnAudio> } | null = null;
+  private prefetchTimer: NodeJS.Timeout | null = null;
   private attempts = 0;
   /** Called with a short message when a track fails or is skipped automatically. */
   notify: (msg: string) => void = () => {};
@@ -104,6 +107,7 @@ export class GuildPlayer {
     const first = this.queue.length;
     this.queue.push(...metas);
     if (first === 0) this.playCurrent();
+    else if (first === 1) this.schedulePrefetch();
     return first;
   }
 
@@ -111,7 +115,10 @@ export class GuildPlayer {
     const meta = this.current;
     if (!meta) return;
     this.userStop = false;
-    const { stream, kill, lastError } = spawnAudio(meta.url, this.pendingStart, FILTERS[this.filter].af);
+    const pre = this.takePrefetched(meta.url);
+    const { stream, kill, lastError } =
+      pre && this.pendingStart === 0 ? pre : spawnAudio(meta.url, this.pendingStart, FILTERS[this.filter].af);
+    if (pre && this.pendingStart !== 0) pre.kill();
     this.lastError = lastError;
     this.offset = this.pendingStart;
     this.pendingStart = 0;
@@ -120,6 +127,41 @@ export class GuildPlayer {
     this.resource.volume?.setVolume(this.volume);
     this.player.play(this.resource);
     this.onChange();
+    this.schedulePrefetch();
+  }
+
+  private takePrefetched(url: string) {
+    const pre = this.prefetched;
+    this.prefetched = null;
+    if (!pre) return null;
+    if (pre.url === url && pre.filter === this.filter) return pre.audio;
+    pre.audio.kill();
+    return null;
+  }
+
+  private dropPrefetch(): void {
+    this.prefetched?.audio.kill();
+    this.prefetched = null;
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = null;
+  }
+
+  /** Warms up queue[1] a few seconds after the current track starts (and re-targets when the queue changes). */
+  private schedulePrefetch(): void {
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    const next = this.queue[1];
+    if (this.prefetched && this.prefetched.url !== next?.url) this.dropPrefetch();
+    if (!next || this.prefetched || next.url === this.current?.url) return;
+    this.prefetchTimer = setTimeout(() => {
+      this.prefetchTimer = null;
+      const upcoming = this.queue[1];
+      if (!upcoming || this.prefetched || this.dead) return;
+      this.prefetched = {
+        url: upcoming.url,
+        filter: this.filter,
+        audio: spawnAudio(upcoming.url, 0, FILTERS[this.filter].af, true),
+      };
+    }, 5_000);
   }
 
   private advance(): void {
@@ -259,19 +301,25 @@ export class GuildPlayer {
       const j = 1 + Math.floor(Math.random() * i);
       [this.queue[i], this.queue[j]] = [this.queue[j], this.queue[i]];
     }
+    this.schedulePrefetch();
   }
 
   remove(index: number): Meta | undefined {
     if (index < 1 || index >= this.queue.length) return undefined;
-    return this.queue.splice(index, 1)[0];
+    const removed = this.queue.splice(index, 1)[0];
+    this.schedulePrefetch();
+    return removed;
   }
 
   clear(): number {
-    return this.queue.splice(1).length;
+    const n = this.queue.splice(1).length;
+    this.schedulePrefetch();
+    return n;
   }
 
   destroy(): void {
     this.dead = true;
+    this.dropPrefetch();
     this.clearIdle();
     this.setAlone(false);
     this.queue = [];
