@@ -5,13 +5,13 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 ## Features
 
 - **Sources:** YouTube and SoundCloud search, direct links, and YouTube playlists (up to a capped number of tracks).
-- **Spotify:** track, album and playlist links are read from Spotify's public embed page and each track is matched on YouTube when it starts playing. Private lists don't work.
+- **Spotify:** track, album and playlist links are read from Spotify's public embed page and each track is matched on SoundCloud when it starts playing. Private lists don't work.
 - **Live now-playing panel:** progress bar, up-next, and buttons (previous, pause, skip, loop, stop, shuffle, volume, vote skip, like) plus a filter menu, refreshed every few seconds. A new panel replaces the old one.
 - **Queue tools:** paged queue with a remove menu, move, skip to, history, vote skip, loop, shuffle, seek, replay, previous, remove, and autoplay of related YouTube tracks when the queue ends.
 - **Filters:** bass boost, nightcore, vaporwave, 8D audio, treble boost, karaoke, reverb and 1.25x speed.
 - **Saved playlists:** save the current queue per user and play it again later. The ❤ button adds tracks to a "Favorites" playlist.
 - **DJ role:** limit skip, stop, volume and other controls to a role.
-- **More links:** Deezer (track, album, playlist) and Apple Music (song, album, playlist) links are read from their public pages and matched on YouTube as each track starts.
+- **More links:** Deezer (track, album, playlist) and Apple Music (song, album, playlist) links are read from their public pages and matched on SoundCloud as each track starts.
 - **Server settings:** cap the queue, limit tracks per person, and restrict commands to one channel.
 - **Radio and stats:** `/radio` starts an endless station; `/stats` shows uptime and top tracks.
 - **Lyrics** for the current track or a search.
@@ -21,7 +21,7 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 
 | Command | Description |
 | --- | --- |
-| `/play <query> [source]` | Play a URL or search (YouTube by default, or SoundCloud) |
+| `/play <query> [source]` | Play a URL or search (SoundCloud by default, or YouTube) |
 | `/search <query> [source]` | Pick one or more of the top 5 results |
 | `/nowplaying`, `/queue` | Show the live player panel or the paged queue (with a remove menu) |
 | `/skip`, `/pause`, `/resume`, `/stop` | Playback control (`/stop` clears the queue and leaves) |
