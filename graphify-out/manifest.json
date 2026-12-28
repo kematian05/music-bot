@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1798437498.073609,
-    "seen": 1798464854.082516,
-    "ast_hash": "ba9991fc9aef1f9a44eb6da7299d7045",
+    "mtime": 1798473448.0840566,
+    "seen": 1798473476.0563982,
+    "ast_hash": "1e7cce283bd2457d4bc79f74dd78b616",
     "semantic_hash": ""
   },
   "src/audio.test.ts": {
@@ -36,27 +36,27 @@
     "semantic_hash": ""
   },
   "src/audio.ts": {
-    "mtime": 1798466241.8826482,
-    "seen": 1798466357.59843,
-    "ast_hash": "27d89fa9b20fcdfac2a69ac7153d0260",
+    "mtime": 1798473448.0608819,
+    "seen": 1798473476.056399,
+    "ast_hash": "f3c892c85033f02218622b937978cd44",
     "semantic_hash": ""
   },
   "src/health.ts": {
-    "mtime": 1798325795.5181694,
-    "seen": 1798464854.082517,
-    "ast_hash": "1454673ff0aa7b3945ea1ef7eb34792b",
+    "mtime": 1798473448.0604568,
+    "seen": 1798473476.056401,
+    "ast_hash": "63de3b2f22169ca90f84c4e2d818f3c9",
     "semantic_hash": ""
   },
   "src/index.ts": {
-    "mtime": 1798473031.574056,
-    "seen": 1798473054.8617861,
-    "ast_hash": "fdc037c01a6c026c285208f502f9a91e",
+    "mtime": 1798473448.061955,
+    "seen": 1798473476.056401,
+    "ast_hash": "41d85234657e4a755ad37dd54d689742",
     "semantic_hash": ""
   },
   "src/player.ts": {
-    "mtime": 1798473031.5729642,
-    "seen": 1798473054.8617878,
-    "ast_hash": "0f9e0cab3afbce76e4cbb38c8f4cbe08",
+    "mtime": 1798473448.0615382,
+    "seen": 1798473476.056402,
+    "ast_hash": "03d2a1eccf42732ebc2af9fcb62d56a8",
     "semantic_hash": ""
   },
   "src/spotify.ts": {
@@ -102,15 +102,15 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798473047.3855789,
-    "seen": 1798473054.861793,
-    "ast_hash": "9706fbfa517c15d39e59bff01b29f1de",
+    "mtime": 1798473475.5567098,
+    "seen": 1798473476.0564082,
+    "ast_hash": "36f3a6d83c7f220e39b358608b68e475",
     "semantic_hash": ""
   },
   "src/features.test.ts": {
-    "mtime": 1798473047.384983,
-    "seen": 1798473054.8617852,
-    "ast_hash": "40b5b52edd7a6ffd13cbdc0c9942eff4",
+    "mtime": 1798473466.722921,
+    "seen": 1798473476.0563998,
+    "ast_hash": "4bb029923e85ca839d696562a117628b",
     "semantic_hash": ""
   },
   "src/links.ts": {
@@ -123,6 +123,18 @@
     "mtime": 1798473031.550214,
     "seen": 1798473054.8617878,
     "ast_hash": "e052749e4ecd826f6c4b634430254172",
+    "semantic_hash": ""
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1798473459.3790345,
+    "seen": 1798473476.056395,
+    "ast_hash": "81fdec9c8168f5003c5cca172de2f223",
+    "semantic_hash": ""
+  },
+  "src/commands.ts": {
+    "mtime": 1798473428.9654582,
+    "seen": 1798473476.0563998,
+    "ast_hash": "71a8e41e9667a6c762e588050b876a4b",
     "semantic_hash": ""
   },
   "package-lock.json": {

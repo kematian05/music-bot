@@ -14,6 +14,7 @@ import {
 import type { VoiceBasedChannel } from 'discord.js';
 import { FILTERS, FilterName, Meta, relatedTrack, spawnAudio } from './audio.js';
 import { updateYtDlp } from './update.js';
+import { count } from './health.js';
 
 const IDLE_LEAVE_MS = 3 * 60_000;
 const ALONE_LEAVE_MS = 60_000;
@@ -188,6 +189,7 @@ export class GuildPlayer {
     let failed = false;
     // A track that dies in its first seconds without anyone asking for it is a failure.
     if (!this.restarting && !userStop && this.current && playedMs < 2500 && this.offset === 0 && (this.current.duration ?? 99) > 5) {
+      count('playbackFailures');
       const reason = this.lastError() || 'the stream ended immediately';
       if (this.attempts < 1) {
         this.attempts++;
@@ -212,7 +214,7 @@ export class GuildPlayer {
     const done = this.queue.shift();
     if (done) {
       this.history.push(done);
-      if (!failed) this.onPlayed(done);
+      if (!failed) { count('tracksPlayed'); this.onPlayed(done); }
       if (this.history.length > 50) this.history.shift();
     }
     if (done && this.loop && !failed) this.queue.push(done);

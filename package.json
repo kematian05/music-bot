@@ -1,7 +1,7 @@
 {
   "name": "gucci",
   "version": "1.0.0",
-  "description": "Discord music bot (discord.js + @discordjs/voice). Audio comes from yt-dlp (YouTube, SoundCloud, many others).",
+  "description": "Self-hosted Discord music bot (discord.js + @discordjs/voice). Audio comes from yt-dlp (YouTube, SoundCloud, many others).",
   "scripts": {
     "dev": "tsx watch --env-file=.env src/index.ts",
     "start": "node dist/index.js",
@@ -22,5 +22,9 @@
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^5.9.3"
-  }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "private": true
 }

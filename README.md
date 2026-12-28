@@ -15,6 +15,7 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 - **Server settings:** cap the queue, limit tracks per person, and restrict commands to one channel.
 - **Radio and stats:** `/radio` starts an endless station; `/stats` shows uptime and top tracks.
 - **Lyrics** for the current track or a search.
+- **Safe by default:** links are checked against private hosts (including names that resolve to private IPs), and `/play`, `/search` and `/radio` have a 3 second per-user cooldown.
 - **Resilient:** the next track is prefetched, queues are restored after a restart, the bot leaves when idle or alone, and yt-dlp updates itself on startup and daily.
 
 ## Commands
@@ -40,11 +41,11 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 | `/stats` | Uptime, servers, tracks played and this server's top tracks |
 | `/settings set\|reset\|show` | Max queue, per-person limit and command channel (needs Manage Server) |
 
-Controls only work for people in the bot's voice channel.
+Controls only work for people in the bot's voice channel. On shutdown (SIGTERM or SIGINT) the bot saves queues, stops its yt-dlp and ffmpeg processes and leaves voice.
 
 ## Quick start
 
-Requires Node.js 22, ffmpeg and yt-dlp.
+Requires Node.js 22 or newer, ffmpeg and yt-dlp.
 
 1. Create an app and bot in the [Discord Developer Portal](https://discord.com/developers/applications). No privileged intents are needed. Invite it with the `bot` and `applications.commands` scopes and the Connect and Speak permissions.
 2. Install the tools: `brew install yt-dlp ffmpeg` on macOS, or your package manager.
@@ -61,7 +62,7 @@ Slash commands register on startup.
 | `DISCORD_TOKEN` | yes | Bot token |
 | `GUILD_ID` | no | Register commands in one server for instant updates. Unset registers globally, which can take a while |
 | `DATA_DIR` | no | Folder for saved state and `cookies.txt` (default `data`) |
-| `HEALTH_PORT` | no | Health check port, bound to localhost (default `3000`) |
+| `HEALTH_PORT` | no | Health check port, bound to localhost (default `3000`). `/` is the health check, `/metrics` returns uptime, lookup failures, playback failures and tracks played as JSON |
 
 State saved in `DATA_DIR`: `sessions.json` (queues to restore), `playlists.json`, `settings.json` (DJ roles and limits), `stats.json` and the optional `cookies.txt`.
 
@@ -85,19 +86,20 @@ The image bundles ffmpeg and yt-dlp, runs as a non-root user and has a health ch
 
 ### Automatic deploys
 
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs on pushes to `main`. It type-checks and tests, then copies the repo over SSH to `~/musicbot` on your server and runs `docker compose up -d --build`. `.env` and `data/` stay on the server. It needs these repository secrets: `VM_SSH_KEY`, `VM_HOST_KEY` (a trusted `ssh-keyscan` line), `VM_HOST` and `VM_USER`.
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs on pushes to `main`. It type-checks and tests (the same checks run on every pull request in [`ci.yml`](.github/workflows/ci.yml)), then copies the repo over SSH to `~/musicbot` on your server and runs `docker compose up -d --build`. `.env` and `data/` stay on the server. It needs these repository secrets: `VM_SSH_KEY`, `VM_HOST_KEY` (a trusted `ssh-keyscan` line), `VM_HOST` and `VM_USER`.
 
 ## Project layout
 
 | File | Role |
 | --- | --- |
-| `src/index.ts` | Client, slash commands and interaction handling |
+| `src/index.ts` | Client and interaction handling |
+| `src/commands.ts` | Slash command definitions |
 | `src/player.ts` | Per-server queue, voice connection, prefetch, restore |
 | `src/audio.ts` | yt-dlp and ffmpeg: lookups, streams, filters, autoplay |
 | `src/spotify.ts` | Spotify link reader |
 | `src/ui.ts` | Embeds and formatting |
 | `src/store.ts` | Atomic JSON persistence |
-| `src/health.ts`, `src/update.ts` | Health endpoint and yt-dlp updater |
+| `src/health.ts`, `src/update.ts` | Health and metrics endpoint, yt-dlp updater |
 
 ## YouTube cookies (needed on servers whose IP YouTube blocks, e.g. Oracle)
 

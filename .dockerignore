@@ -3,3 +3,5 @@ dist
 .env
 .git
 data
+**/cookies.txt
+graphify-out

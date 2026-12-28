@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, type Meta } from './audio.js';
+import { FILTERS, assertPublicResolved, type Meta } from './audio.js';
 import { GuildPlayer } from './player.js';
 import { historyView, nowPlaying, queueView } from './ui.js';
 import { isLinkUrl, readLink } from './links.js';
@@ -164,4 +164,27 @@ test('Apple Music playlist pages keep tracks under "track"', async () => {
     const r = await readLink('https://music.apple.com/us/playlist/hits/pl.abc');
     assert.deepEqual([r.items.length, r.items[0].title], [1, 'S — Z']);
   } finally { globalThis.fetch = real; }
+});
+
+test('remove, clear and shuffle keep the playing track and the same set of tracks', () => {
+  const p = player(6);
+  assert.equal(p.remove(0), undefined);
+  assert.equal(p.remove(2)?.title, 't2');
+  p.shuffle();
+  assert.equal(p.queue[0].title, 't0');
+  assert.deepEqual(p.queue.map((m) => m.title).sort(), ['t0', 't1', 't3', 't4', 't5']);
+  assert.equal(p.clear(), 4);
+  assert.equal(titles(p), 't0');
+  p.destroy();
+});
+
+test('queue limits also apply when restoring a session', () => {
+  const p = player(0);
+  p.maxQueue = 2;
+  assert.throws(() => p.restore([meta(1), meta(2), meta(3)], 0), /full/);
+  p.destroy();
+});
+
+test('private IP literals are rejected by the resolving check', async () => {
+  await assert.rejects(assertPublicResolved('http://127.0.0.1/x'), /not allowed/);
 });

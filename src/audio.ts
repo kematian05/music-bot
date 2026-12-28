@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Readable } from 'node:stream';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { count } from './health.js';
 
 const run = promisify(execFile);
 
@@ -44,6 +47,7 @@ async function ytdlp(target: string, args: string[], opts: { timeout: number; ma
 
 /** One short, Discord-sized message from a failed yt-dlp call. */
 function ytError(e: unknown, prefix: string): Error {
+  count('lookupFailures');
   const err = e as { stderr?: string; message: string };
   const last = (err.stderr || err.message).trim().split('\n').pop()!.slice(0, 300);
   return new Error(friendly(`${prefix}: ${last}`));
@@ -84,6 +88,17 @@ export function assertPublicUrl(q: string): void {
   let u: URL;
   try { u = new URL(q); } catch { throw new Error('That is not a valid link'); }
   if (!/^https?:$/.test(u.protocol) || PRIVATE_HOST.test(u.hostname)) throw new Error('That link is not allowed');
+}
+
+const PRIVATE_IP = /^(::1?|f[cd]|fe80|::ffff:(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i;
+
+/** Like assertPublicUrl, but also rejects hostnames that resolve to private addresses. shortcut: redirects are not followed, so a public host that redirects inward still passes. */
+export async function assertPublicResolved(q: string): Promise<void> {
+  assertPublicUrl(q);
+  const host = new URL(q).hostname;
+  if (isIP(host)) return;
+  const addrs = await lookup(host, { all: true }).catch(() => []);
+  if (addrs.some((a) => PRIVATE_IP.test(a.address))) throw new Error('That link is not allowed');
 }
 
 /**
