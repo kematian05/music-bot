@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import {
   ActionRowBuilder,
   ButtonInteraction,
@@ -16,7 +15,7 @@ import {
   Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { FILTERS, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
+import { FILTERS, assertPublicUrl, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
 import { GuildPlayer, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
 import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
@@ -131,8 +130,10 @@ const playlists = loadJson<PlaylistStore>('playlists.json', {});
 
 /** Accepts 90, 1:30 or 1:02:03 and returns seconds. */
 function parseTime(input: string): number {
-  const parts = input.trim().split(':').map(Number);
-  if (!parts.length || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+  const raw = input.trim().split(':');
+  const parts = raw.map(Number);
+  // Every part must be a plain number; minutes and seconds after the first part stay under 60.
+  if (raw.length > 3 || raw.some((x) => !/^\d+$/.test(x)) || parts.slice(1).some((n) => n > 59)) {
     throw new Error('Use a time like 90, 1:30 or 1:02:03');
   }
   return parts.reduce((acc, n) => acc * 60 + n, 0);
@@ -181,34 +182,60 @@ function checkDj(member: GuildMember, p: GuildPlayer): void {
 const READ_ONLY = new Set(['nowplaying', 'queue', 'lyrics']);
 
 /** Keeps the panel message fresh until playback ends or the message disappears. */
+const panels = new Map<GuildPlayer, NodeJS.Timeout>();
+
 function track(msg: Message, p: GuildPlayer): void {
+  // One live panel per player, so repeated /nowplaying cannot pile up timers.
+  clearInterval(panels.get(p));
+  const stop = () => {
+    clearInterval(timer);
+    if (panels.get(p) === timer) panels.delete(p);
+  };
   const timer = setInterval(async () => {
     const ui = nowPlaying(p);
     try {
       if (ui) await msg.edit(ui);
       else {
         await msg.edit({ embeds: [new EmbedBuilder().setDescription('⏹ Playback finished').setColor(0x747f8d)], components: [] });
-        clearInterval(timer);
+        stop();
       }
     } catch {
-      clearInterval(timer);
+      stop();
     }
   }, 5_000);
+  panels.set(p, timer);
 }
 
+/** Posts the live panel once the first track has started. */
+async function startPanel(i: ChatInputCommandInteraction, p: GuildPlayer): Promise<void> {
+  await new Promise((r) => setTimeout(r, 800));
+  const ui = nowPlaying(p);
+  if (ui) track(await i.followUp(ui), p);
+}
+
+/** Voice joins in progress, so two simultaneous /play calls share one player. */
+const joining = new Map<string, Promise<GuildPlayer>>();
+
 async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer> {
-  const existing = players.get(i.guildId!);
-  const channelForNotices = i.channel?.isSendable() ? i.channel : null;
-  if (existing) {
-    sameChannel(i.member as GuildMember, existing);
-    if (channelForNotices) existing.notify = (m) => void channelForNotices.send(m).catch(() => {});
-    return existing;
+  const gid = i.guildId!;
+  let p = players.get(gid);
+  if (p) sameChannel(i.member as GuildMember, p);
+  else {
+    const channel = (i.member as GuildMember).voice.channel;
+    if (!channel) throw new Error('Join a voice channel first');
+    let pending = joining.get(gid);
+    if (!pending) {
+      pending = GuildPlayer.create(channel, () => players.delete(gid)).then((created) => {
+        players.set(gid, created);
+        return created;
+      }).finally(() => joining.delete(gid));
+      joining.set(gid, pending);
+    }
+    p = await pending;
+    sameChannel(i.member as GuildMember, p);
   }
-  const channel = (i.member as GuildMember).voice.channel;
-  if (!channel) throw new Error('Join a voice channel first');
-  const p = await GuildPlayer.create(channel, () => players.delete(i.guildId!));
-  if (channelForNotices) p.notify = (m) => void channelForNotices.send(m).catch(() => {});
-  players.set(i.guildId!, p);
+  const notices = i.channel?.isSendable() ? i.channel : null;
+  if (notices) p.notify = (m) => void notices.send(m).catch(() => {});
   return p;
 }
 
@@ -227,10 +254,11 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       const target = q.startsWith('http')
         ? q
         : `${i.options.getString('source') === 'sc' ? 'scsearch1' : 'ytsearch1'}:${q}`;
-      const p = await ensurePlayer(i);
+      if (q.startsWith('http')) assertPublicUrl(q);
       if (isSpotifyUrl(q)) {
         const sp = await readSpotify(q);
         const metas = sp.items.map((it) => toMeta(it, sp.thumbnail, i.user.username));
+        const p = await ensurePlayer(i);
         const pos = p.add(...metas);
         const total = metas.reduce((a, t) => a + (t.duration ?? 0), 0);
         const e = new EmbedBuilder()
@@ -245,15 +273,12 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
           .setColor(0x1db954);
         if (sp.thumbnail) e.setThumbnail(sp.thumbnail);
         await i.editReply({ embeds: [e] });
-        if (pos === 0) {
-          await new Promise((r) => setTimeout(r, 800));
-          const ui = nowPlaying(p);
-          if (ui) track(await i.followUp(ui), p);
-        }
+        if (pos === 0) await startPanel(i, p);
         return;
       }
       if (isPlaylistUrl(q)) {
         const pl = await resolvePlaylist(q, i.user.username);
+        const p = await ensurePlayer(i);
         const pos = p.add(...pl.tracks);
         const total = pl.tracks.reduce((a, t) => a + (t.duration ?? 0), 0);
         const e = new EmbedBuilder()
@@ -267,14 +292,11 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
           .setColor(0x57f287);
         if (pl.tracks[0].thumbnail) e.setThumbnail(pl.tracks[0].thumbnail);
         await i.editReply({ embeds: [e] });
-        if (pos === 0) {
-          await new Promise((r) => setTimeout(r, 800));
-          const ui = nowPlaying(p);
-          if (ui) track(await i.followUp(ui), p);
-        }
+        if (pos === 0) await startPanel(i, p);
         return;
       }
       const meta = await resolve(target, i.user.username);
+      const p = await ensurePlayer(i);
       const pos = p.add(meta);
       if (pos === 0) {
         await new Promise((r) => setTimeout(r, 800));
@@ -339,11 +361,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         .setColor(0x57f287);
       if (hit.thumbnail) e.setThumbnail(hit.thumbnail);
       await i.editReply({ embeds: [e], components: [] });
-      if (pos === 0) {
-        await new Promise((r) => setTimeout(r, 800));
-        const ui = nowPlaying(p);
-        if (ui) track(await i.followUp(ui), p);
-      }
+      if (pos === 0) await startPanel(i, p);
       return;
     }
     case 'nowplaying': {
@@ -389,6 +407,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         return;
       }
       const name = i.options.getString('name', true).trim();
+      if (name in Object.prototype) throw new Error('Choose a different playlist name');
       if (sub === 'save') {
         const p = needPlayer(gid);
         sameChannel(i.member as GuildMember, p);
@@ -411,11 +430,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       const p = await ensurePlayer(i);
       const pos = p.add(...list.map((t) => ({ ...t, by: i.user.username })));
       await i.editReply(`➕ Queued **${name}** (${list.length} tracks)`);
-      if (pos === 0) {
-        await new Promise((r) => setTimeout(r, 800));
-        const ui = nowPlaying(p);
-        if (ui) track(await i.followUp(ui), p);
-      }
+      if (pos === 0) await startPanel(i, p);
       return;
     }
     case 'dj': {

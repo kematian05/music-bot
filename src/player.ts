@@ -17,6 +17,7 @@ import { updateYtDlp } from './update.js';
 
 const IDLE_LEAVE_MS = 3 * 60_000;
 const ALONE_LEAVE_MS = 60_000;
+export const MAX_QUEUE = 500;
 
 export interface Snapshot {
   channelId: string;
@@ -56,6 +57,8 @@ export class GuildPlayer {
   constructor(private connection: VoiceConnection, readonly channelId: string, private onDestroy: () => void) {
     this.player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     connection.subscribe(this.player);
+    // Leaves if nothing ever gets queued (e.g. the song lookup failed).
+    this.idleTimer = setTimeout(() => this.destroy(), IDLE_LEAVE_MS);
 
     this.player.on(AudioPlayerStatus.Idle, () => this.advance());
     this.player.on('error', (e) => console.error('player error:', e.message));
@@ -103,6 +106,7 @@ export class GuildPlayer {
 
   /** Adds tracks and returns the queue position of the first one (0 means it starts now). */
   add(...metas: Meta[]): number {
+    if (this.queue.length + metas.length > MAX_QUEUE) throw new Error(`The queue is full (max ${MAX_QUEUE} tracks)`);
     this.clearIdle();
     const first = this.queue.length;
     this.queue.push(...metas);
@@ -172,6 +176,7 @@ export class GuildPlayer {
     this.kill = null;
     this.resource = null;
 
+    let failed = false;
     // A track that dies in its first seconds without anyone asking for it is a failure.
     if (!this.restarting && !userStop && this.current && playedMs < 2500 && (this.current.duration ?? 99) > 5) {
       const reason = this.lastError() || 'the stream ended immediately';
@@ -183,6 +188,7 @@ export class GuildPlayer {
         return;
       }
       this.notify(`⏭ Skipped **${this.current.title}**: ${reason}`);
+      failed = true;
     }
     this.attempts = 0;
 
@@ -196,7 +202,7 @@ export class GuildPlayer {
       this.history.push(done);
       if (this.history.length > 50) this.history.shift();
     }
-    if (done && this.loop) this.queue.push(done);
+    if (done && this.loop && !failed) this.queue.push(done);
     if (this.queue.length) this.playCurrent();
     else {
       this.onChange();

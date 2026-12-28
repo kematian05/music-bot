@@ -48,6 +48,26 @@ export interface Meta {
   by: string;
 }
 
+/** yt-dlp prints fields joined with this; titles can contain "|" but not this. */
+const SEP = '\x1f';
+const PRINT = (...f: string[]) => f.join(SEP);
+
+/** Builds a Meta from yt-dlp's printed fields; null when the line has no usable title/url. */
+function toMetaLine(title: string | undefined, url: string | undefined, dur: string | undefined, thumb: string | undefined, by: string): Meta | null {
+  if (!title || !url?.startsWith('http')) return null;
+  const d = Number.parseFloat(dur ?? '');
+  return { title, url, duration: Number.isFinite(d) ? Math.floor(d) : null, thumbnail: thumb?.startsWith('http') ? thumb : null, by };
+}
+
+const PRIVATE_HOST = /^(localhost|.*\.(local|internal|localdomain)|127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[.*\])/i;
+
+/** Rejects links to this machine or private networks. shortcut: checks the host text only, not DNS results. */
+export function assertPublicUrl(q: string): void {
+  let u: URL;
+  try { u = new URL(q); } catch { throw new Error('That is not a valid link'); }
+  if (!/^https?:$/.test(u.protocol) || PRIVATE_HOST.test(u.hostname)) throw new Error('That link is not allowed');
+}
+
 /**
  * Ask yt-dlp for the first match's details. Searches use a flat lookup, which skips YouTube's
  * slow JavaScript challenge (the audio step solves it once, when the track actually starts).
@@ -58,22 +78,13 @@ export async function resolve(target: string, by: string): Promise<Meta> {
     const { stdout } = await ytdlp(target, [
       '--no-playlist', '--playlist-items', '1',
       ...(flat ? ['--flat-playlist'] : []),
-      '--print', '%(title)s',
-      '--print', flat ? '%(url)s' : '%(webpage_url)s',
-      '--print', '%(duration)s',
-      '--print', flat ? '%(thumbnails.-1.url)s' : '%(thumbnail)s',
+      '--print', PRINT('%(title)s', flat ? '%(url)s' : '%(webpage_url)s', '%(duration)s', flat ? '%(thumbnails.-1.url)s' : '%(thumbnail)s'),
       target,
     ], { timeout: 30_000 });
-    const [title, url, dur, thumb] = stdout.split('\n');
-    if (!title || !url?.startsWith('http')) throw new Error('No results');
-    const duration = Number.parseFloat(dur);
-    return {
-      title,
-      url,
-      duration: Number.isFinite(duration) ? Math.floor(duration) : null,
-      thumbnail: thumb?.startsWith('http') ? thumb : null,
-      by,
-    };
+    const [title, url, dur, thumb] = stdout.split('\n')[0].split(SEP);
+    const meta = toMetaLine(title, url, dur, thumb, by);
+    if (!meta) throw new Error('No results');
+    return meta;
   } catch (e) {
     const err = e as { stderr?: string; message: string };
     const last = (err.stderr ?? err.message).trim().split('\n').pop();
@@ -114,6 +125,14 @@ export function spawnAudio(
     for (const p of [ytdlp, ffmpeg] as ChildProcess[]) if (!p.killed) p.kill('SIGKILL');
   };
   ffmpeg.on('close', kill);
+  // A missing or busy binary must not crash the bot; end the stream so the track counts as failed.
+  for (const p of [ytdlp, ffmpeg] as ChildProcess[]) {
+    p.on('error', (e) => {
+      errText = e.message;
+      kill();
+      ffmpeg.stdout!.destroy();
+    });
+  }
   const lastError = () => friendly(errText.trim().split('\n').filter(Boolean).pop()?.replace(/^ERROR:\s*/, '') ?? '');
   return { stream: ffmpeg.stdout, kill, lastError };
 }
@@ -133,17 +152,16 @@ export async function resolvePlaylist(url: string, by: string): Promise<{ title:
   try {
     const { stdout } = await ytdlp(url, [
       '--flat-playlist', '--playlist-end', String(MAX_PLAYLIST),
-      '--print', '%(playlist_title)s|%(title)s|%(url)s|%(duration)s|%(thumbnails.-1.url)s',
+      '--print', PRINT('%(playlist_title)s', '%(title)s', '%(url)s', '%(duration)s', '%(thumbnails.-1.url)s'),
       url,
     ], { timeout: 60_000, maxBuffer: 10 * 1024 * 1024 });
     const tracks: Meta[] = [];
     let title = 'Playlist';
     for (const line of stdout.split('\n').filter(Boolean)) {
-      const [pl, t, u, dur, thumb] = line.split('|');
+      const [pl, t, u, dur, thumb] = line.split(SEP);
       if (pl && pl !== 'NA') title = pl;
-      if (!u?.startsWith('http') || !t) continue;
-      const d = Number.parseFloat(dur);
-      tracks.push({ title: t, url: u, duration: Number.isFinite(d) ? Math.floor(d) : null, thumbnail: thumb?.startsWith('http') ? thumb : null, by });
+      const m = toMetaLine(t, u, dur, thumb, by);
+      if (m) tracks.push(m);
     }
     if (!tracks.length) throw new Error('No tracks found');
     return { title, tracks };
@@ -163,20 +181,14 @@ export async function search(query: string, source: 'yt' | 'sc', by: string, cou
   try {
     const { stdout } = await ytdlp(`${prefix}1:`, [
       '--flat-playlist',
-      '--print', '%(title)s|%(url)s|%(duration)s|%(uploader)s|%(thumbnails.-1.url)s',
+      '--print', PRINT('%(title)s', '%(url)s', '%(duration)s', '%(uploader)s', '%(thumbnails.-1.url)s'),
       `${prefix}${count}:${query}`,
     ], { timeout: 30_000 });
     const hits: SearchHit[] = [];
     for (const line of stdout.split('\n').filter(Boolean)) {
-      const [title, url, dur, uploader, thumb] = line.split('|');
-      if (!title || !url?.startsWith('http')) continue;
-      const d = Number.parseFloat(dur);
-      hits.push({
-        title, url, by,
-        duration: Number.isFinite(d) ? Math.floor(d) : null,
-        thumbnail: thumb?.startsWith('http') ? thumb : null,
-        uploader: uploader && uploader !== 'NA' ? uploader : 'Unknown',
-      });
+      const [title, url, dur, uploader, thumb] = line.split(SEP);
+      const m = toMetaLine(title, url, dur, thumb, by);
+      if (m) hits.push({ ...m, uploader: uploader && uploader !== 'NA' ? uploader : 'Unknown' });
     }
     return hits;
   } catch (e) {
@@ -214,15 +226,15 @@ export async function relatedTrack(from: Meta, exclude: string[]): Promise<Meta 
   if (!id) return null;
   const { stdout } = await ytdlp(from.url, [
     '--flat-playlist', '--playlist-items', '2-12',
-    '--print', '%(title)s|%(url)s|%(duration)s|%(thumbnails.-1.url)s',
+    '--print', PRINT('%(title)s', '%(url)s', '%(duration)s', '%(thumbnails.-1.url)s'),
     `https://www.youtube.com/watch?v=${id}&list=RD${id}`,
   ], { timeout: 30_000 });
   for (const line of stdout.split('\n').filter(Boolean)) {
-    const [title, url, dur, thumb] = line.split('|');
-    const d = Number.parseFloat(dur);
-    if (!title || !url?.startsWith('http') || exclude.includes(url)) continue;
-    if (Number.isFinite(d) && d > 900) continue;
-    return { title, url, duration: Number.isFinite(d) ? Math.floor(d) : null, thumbnail: thumb?.startsWith('http') ? thumb : null, by: 'Autoplay' };
+    const [title, url, dur, thumb] = line.split(SEP);
+    const m = toMetaLine(title, url, dur, thumb, 'Autoplay');
+    if (!m || exclude.includes(m.url)) continue;
+    if (m.duration !== null && m.duration > 900) continue;
+    return m;
   }
   return null;
 }

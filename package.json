@@ -1,22 +1,22 @@
 {
   "name": "gucci",
   "version": "1.0.0",
-  "description": "Rust (poise + serenity + songbird) Discord music bot. Audio comes from yt-dlp (YouTube, SoundCloud, many others).",
+  "description": "Discord music bot (discord.js + @discordjs/voice). Audio comes from yt-dlp (YouTube, SoundCloud, many others).",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "tsx watch --env-file=.env src/index.ts",
     "start": "node dist/index.js",
-    "build": "tsc"
+    "build": "tsc",
+    "test": "tsx --test src/*.test.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@discordjs/opus": "^0.11.0",
     "@discordjs/voice": "^0.19.2",
     "discord.js": "^14.29.0",
-    "dotenv": "^18.0.10",
-    "libsodium-wrappers": "^0.9.0",
-    "opusscript": "^0.0.8"
+    "libsodium-wrappers": "^0.9.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
