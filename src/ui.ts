@@ -59,3 +59,14 @@ export function queueEmbed(p: GuildPlayer) {
     .setColor(0x5865f2)
     .setFooter({ text: `${p.queue.length} tracks • ${fmt(total)} total` });
 }
+
+/** Accepts 90, 1:30 or 1:02:03 and returns seconds. */
+export function parseTime(input: string): number {
+  const raw = input.trim().split(':');
+  const parts = raw.map(Number);
+  // Every part must be a plain number; minutes and seconds after the first part stay under 60.
+  if (raw.length > 3 || raw.some((x) => !/^\d+$/.test(x)) || parts.slice(1).some((n) => n > 59)) {
+    throw new Error('Use a time like 90, 1:30 or 1:02:03');
+  }
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}

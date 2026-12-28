@@ -23,15 +23,33 @@ function ytdlpFlags(target: string): { args: string[]; done: () => void } {
   return { args: [...args, '--cookies', copy], done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-/** Runs yt-dlp with the right flags for the target. */
+const MAX_YTDLP = 4;
+let active = 0;
+const waiting: (() => void)[] = [];
+
+/** Runs yt-dlp with the right flags for the target; at most MAX_YTDLP lookups run at once, the rest wait. */
 async function ytdlp(target: string, args: string[], opts: { timeout: number; maxBuffer?: number }) {
+  if (active >= MAX_YTDLP) await new Promise<void>((r) => waiting.push(r));
+  else active++;
   const f = ytdlpFlags(target);
   try {
     return await run('yt-dlp', [...f.args, ...args], opts);
   } finally {
     f.done();
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
   }
 }
+
+/** One short, Discord-sized message from a failed yt-dlp call. */
+function ytError(e: unknown, prefix: string): Error {
+  const err = e as { stderr?: string; message: string };
+  const last = (err.stderr || err.message).trim().split('\n').pop()!.slice(0, 300);
+  return new Error(friendly(`${prefix}: ${last}`));
+}
+
+export const isUrl = (q: string): boolean => /^https?:\/\//i.test(q);
 
 /** Adds a plain-language hint when YouTube is blocking the server. */
 function friendly(msg: string): string {
@@ -53,7 +71,7 @@ const SEP = '\x1f';
 const PRINT = (...f: string[]) => f.join(SEP);
 
 /** Builds a Meta from yt-dlp's printed fields; null when the line has no usable title/url. */
-function toMetaLine(title: string | undefined, url: string | undefined, dur: string | undefined, thumb: string | undefined, by: string): Meta | null {
+export function toMetaLine(title: string | undefined, url: string | undefined, dur: string | undefined, thumb: string | undefined, by: string): Meta | null {
   if (!title || !url?.startsWith('http')) return null;
   const d = Number.parseFloat(dur ?? '');
   return { title, url, duration: Number.isFinite(d) ? Math.floor(d) : null, thumbnail: thumb?.startsWith('http') ? thumb : null, by };
@@ -86,9 +104,7 @@ export async function resolve(target: string, by: string): Promise<Meta> {
     if (!meta) throw new Error('No results');
     return meta;
   } catch (e) {
-    const err = e as { stderr?: string; message: string };
-    const last = (err.stderr ?? err.message).trim().split('\n').pop();
-    throw new Error(friendly(`Could not load that: ${last}`));
+    throw ytError(e, 'Could not load that');
   }
 }
 
@@ -166,8 +182,7 @@ export async function resolvePlaylist(url: string, by: string): Promise<{ title:
     if (!tracks.length) throw new Error('No tracks found');
     return { title, tracks };
   } catch (e) {
-    const err = e as { stderr?: string; message: string };
-    throw new Error(friendly(`Could not load that playlist: ${(err.stderr ?? err.message).trim().split('\n').pop()}`));
+    throw ytError(e, 'Could not load that playlist');
   }
 }
 
@@ -192,8 +207,7 @@ export async function search(query: string, source: 'yt' | 'sc', by: string, cou
     }
     return hits;
   } catch (e) {
-    const err = e as { stderr?: string; message: string };
-    throw new Error(friendly(`Search failed: ${(err.stderr ?? err.message).trim().split('\n').pop()}`));
+    throw ytError(e, 'Search failed');
   }
 }
 
@@ -224,17 +238,21 @@ export type FilterName = keyof typeof FILTERS;
 export async function relatedTrack(from: Meta, exclude: string[]): Promise<Meta | null> {
   const id = /[?&]v=([\w-]{11})/.exec(from.url)?.[1];
   if (!id) return null;
-  const { stdout } = await ytdlp(from.url, [
-    '--flat-playlist', '--playlist-items', '2-12',
-    '--print', PRINT('%(title)s', '%(url)s', '%(duration)s', '%(thumbnails.-1.url)s'),
-    `https://www.youtube.com/watch?v=${id}&list=RD${id}`,
-  ], { timeout: 30_000 });
-  for (const line of stdout.split('\n').filter(Boolean)) {
-    const [title, url, dur, thumb] = line.split(SEP);
-    const m = toMetaLine(title, url, dur, thumb, 'Autoplay');
-    if (!m || exclude.includes(m.url)) continue;
-    if (m.duration !== null && m.duration > 900) continue;
-    return m;
+  try {
+    const { stdout } = await ytdlp(from.url, [
+      '--flat-playlist', '--playlist-items', '2-12',
+      '--print', PRINT('%(title)s', '%(url)s', '%(duration)s', '%(thumbnails.-1.url)s'),
+      `https://www.youtube.com/watch?v=${id}&list=RD${id}`,
+    ], { timeout: 30_000 });
+    for (const line of stdout.split('\n').filter(Boolean)) {
+      const [title, url, dur, thumb] = line.split(SEP);
+      const m = toMetaLine(title, url, dur, thumb, 'Autoplay');
+      if (!m || exclude.includes(m.url)) continue;
+      if (m.duration !== null && m.duration > 900) continue;
+      return m;
+    }
+  } catch (e) {
+    throw ytError(e, 'Could not find related tracks');
   }
   return null;
 }

@@ -50,11 +50,12 @@ export class GuildPlayer {
   private offset = 0;
   private pendingStart = 0;
   private restarting = false;
+  private retryTimer: NodeJS.Timeout | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private aloneTimer: NodeJS.Timeout | null = null;
   onChange: () => void = () => {};
 
-  constructor(private connection: VoiceConnection, readonly channelId: string, private onDestroy: () => void) {
+  constructor(private connection: VoiceConnection, public channelId: string, private onDestroy: () => void) {
     this.player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     connection.subscribe(this.player);
     // Leaves if nothing ever gets queued (e.g. the song lookup failed).
@@ -178,13 +179,16 @@ export class GuildPlayer {
 
     let failed = false;
     // A track that dies in its first seconds without anyone asking for it is a failure.
-    if (!this.restarting && !userStop && this.current && playedMs < 2500 && (this.current.duration ?? 99) > 5) {
+    if (!this.restarting && !userStop && this.current && playedMs < 2500 && this.offset === 0 && (this.current.duration ?? 99) > 5) {
       const reason = this.lastError() || 'the stream ended immediately';
       if (this.attempts < 1) {
         this.attempts++;
         this.notify(`⚠️ **${this.current.title}** failed (${reason}). Retrying…`);
         updateYtDlp('playback failure');
-        setTimeout(() => this.current && this.playCurrent(), 1500);
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null;
+          if (this.current) this.playCurrent();
+        }, 1500);
         return;
       }
       this.notify(`⏭ Skipped **${this.current.title}**: ${reason}`);
@@ -288,6 +292,13 @@ export class GuildPlayer {
   skip(): void {
     if (!this.current) return;
     this.userStop = true;
+    // During the retry wait nothing is playing, so there is no Idle event to wait for.
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.advance();
+      return;
+    }
     this.player.stop(true);
   }
 
@@ -328,6 +339,7 @@ export class GuildPlayer {
     this.dropPrefetch();
     this.clearIdle();
     this.setAlone(false);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     this.queue = [];
     this.history = [];
     this.loop = false;

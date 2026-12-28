@@ -15,13 +15,13 @@ import {
   Routes,
   SlashCommandBuilder,
 } from 'discord.js';
-import { FILTERS, assertPublicUrl, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
+import { FILTERS, assertPublicUrl, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, isUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
 import { GuildPlayer, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
 import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
 import { startHealthServer } from './health.js';
 import { scheduleYtDlpUpdates } from './update.js';
-import { fmt, nowPlaying, queueEmbed } from './ui.js';
+import { fmt, nowPlaying, parseTime, queueEmbed } from './ui.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) throw new Error('DISCORD_TOKEN is not set');
@@ -114,6 +114,13 @@ const commands = [
   new SlashCommandBuilder().setName('stop').setDescription('Stop playback, clear the queue and leave'),
 ].map((c) => c.toJSON());
 
+function addedEmbed(author: string, title: string, url: string | null, desc: string, thumb: string | null, color = 0x57f287): EmbedBuilder {
+  const e = new EmbedBuilder().setAuthor({ name: author }).setTitle(title).setDescription(desc).setColor(color);
+  if (url) e.setURL(url);
+  if (thumb) e.setThumbnail(thumb);
+  return e;
+}
+
 function needPlayer(guild: string): GuildPlayer {
   const p = players.get(guild);
   if (!p) throw new Error('Nothing is playing');
@@ -127,17 +134,6 @@ function sameChannel(member: GuildMember | null | undefined, p: GuildPlayer): vo
 
 type PlaylistStore = Record<string, Record<string, Meta[]>>;
 const playlists = loadJson<PlaylistStore>('playlists.json', {});
-
-/** Accepts 90, 1:30 or 1:02:03 and returns seconds. */
-function parseTime(input: string): number {
-  const raw = input.trim().split(':');
-  const parts = raw.map(Number);
-  // Every part must be a plain number; minutes and seconds after the first part stay under 60.
-  if (raw.length > 3 || raw.some((x) => !/^\d+$/.test(x)) || parts.slice(1).some((n) => n > 59)) {
-    throw new Error('Use a time like 90, 1:30 or 1:02:03');
-  }
-  return parts.reduce((acc, n) => acc * 60 + n, 0);
-}
 
 function saveSessions(): void {
   const out: Record<string, Snapshot> = {};
@@ -251,27 +247,24 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
     case 'play': {
       await i.deferReply();
       const q = i.options.getString('query', true);
-      const target = q.startsWith('http')
+      const target = isUrl(q)
         ? q
         : `${i.options.getString('source') === 'sc' ? 'scsearch1' : 'ytsearch1'}:${q}`;
-      if (q.startsWith('http')) assertPublicUrl(q);
+      if (isUrl(q)) assertPublicUrl(q);
       if (isSpotifyUrl(q)) {
         const sp = await readSpotify(q);
         const metas = sp.items.map((it) => toMeta(it, sp.thumbnail, i.user.username));
         const p = await ensurePlayer(i);
         const pos = p.add(...metas);
         const total = metas.reduce((a, t) => a + (t.duration ?? 0), 0);
-        const e = new EmbedBuilder()
-          .setAuthor({ name: sp.kind === 'track' ? '➕ Added to queue (Spotify → YouTube)' : `➕ Spotify ${sp.kind} added` })
-          .setTitle(sp.name)
-          .setURL(q)
-          .setDescription(
-            sp.kind === 'track'
-              ? (pos === 0 ? 'Now playing' : `Position **#${pos}**`)
-              : `**${metas.length}** tracks • \`${fmt(total)}\`\nMatched on YouTube as each track starts.`,
-          )
-          .setColor(0x1db954);
-        if (sp.thumbnail) e.setThumbnail(sp.thumbnail);
+        const e = addedEmbed(
+          sp.kind === 'track' ? '➕ Added to queue (Spotify → YouTube)' : `➕ Spotify ${sp.kind} added`,
+          sp.name, q,
+          sp.kind === 'track'
+            ? (pos === 0 ? 'Now playing' : `Position **#${pos}**`)
+            : `**${metas.length}** tracks • \`${fmt(total)}\`\nMatched on YouTube as each track starts.`,
+          sp.thumbnail, 0x1db954,
+        );
         await i.editReply({ embeds: [e] });
         if (pos === 0) await startPanel(i, p);
         return;
@@ -281,16 +274,12 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         const p = await ensurePlayer(i);
         const pos = p.add(...pl.tracks);
         const total = pl.tracks.reduce((a, t) => a + (t.duration ?? 0), 0);
-        const e = new EmbedBuilder()
-          .setAuthor({ name: '➕ Playlist added' })
-          .setTitle(pl.title)
-          .setURL(q)
-          .setDescription(
-            `**${pl.tracks.length}** tracks • \`${fmt(total)}\`` +
-              (pl.tracks.length >= MAX_PLAYLIST ? `\nOnly the first ${MAX_PLAYLIST} were added.` : ''),
-          )
-          .setColor(0x57f287);
-        if (pl.tracks[0].thumbnail) e.setThumbnail(pl.tracks[0].thumbnail);
+        const e = addedEmbed(
+          '➕ Playlist added', pl.title, q,
+          `**${pl.tracks.length}** tracks • \`${fmt(total)}\`` +
+            (pl.tracks.length >= MAX_PLAYLIST ? `\nOnly the first ${MAX_PLAYLIST} were added.` : ''),
+          pl.tracks[0].thumbnail,
+        );
         await i.editReply({ embeds: [e] });
         if (pos === 0) await startPanel(i, p);
         return;
@@ -303,13 +292,8 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         const msg = await i.editReply(nowPlaying(p)!);
         track(msg, p);
       } else {
-        const e = new EmbedBuilder()
-          .setAuthor({ name: '➕ Added to queue' })
-          .setTitle(meta.title)
-          .setURL(meta.url)
-          .setDescription(`Position **#${pos}**${meta.duration ? ` • \`${fmt(meta.duration)}\`` : ''}`)
-          .setColor(0x57f287);
-        if (meta.thumbnail) e.setThumbnail(meta.thumbnail);
+        const e = addedEmbed('➕ Added to queue', meta.title, meta.url,
+          `Position **#${pos}**${meta.duration ? ` • \`${fmt(meta.duration)}\`` : ''}`, meta.thumbnail);
         await i.editReply({ embeds: [e] });
       }
       return;
@@ -353,13 +337,8 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       await picked.deferUpdate();
       const p = await ensurePlayer(i);
       const pos = p.add(hit);
-      const e = new EmbedBuilder()
-        .setAuthor({ name: pos === 0 ? '▶ Starting' : '➕ Added to queue' })
-        .setTitle(hit.title)
-        .setURL(hit.url)
-        .setDescription(pos === 0 ? 'Now playing' : `Position **#${pos}**${hit.duration ? ` • \`${fmt(hit.duration)}\`` : ''}`)
-        .setColor(0x57f287);
-      if (hit.thumbnail) e.setThumbnail(hit.thumbnail);
+      const e = addedEmbed(pos === 0 ? '▶ Starting' : '➕ Added to queue', hit.title, hit.url,
+        pos === 0 ? 'Now playing' : `Position **#${pos}**${hit.duration ? ` • \`${fmt(hit.duration)}\`` : ''}`, hit.thumbnail);
       await i.editReply({ embeds: [e], components: [] });
       if (pos === 0) await startPanel(i, p);
       return;
@@ -569,7 +548,7 @@ client.on('interactionCreate', async (i) => {
   }
   if (i.isAutocomplete()) {
     const q = i.options.getFocused().trim();
-    if (q.length < 2 || q.startsWith('http')) return void i.respond([]).catch(() => {});
+    if (q.length < 2 || isUrl(q)) return void i.respond([]).catch(() => {});
     const list = await suggestions(q);
     await i.respond(list.slice(0, 8).map((s) => ({ name: s.slice(0, 100), value: s.slice(0, 100) }))).catch(() => {});
     return;
@@ -589,6 +568,7 @@ client.on('voiceStateUpdate', (oldState, newState) => {
   const gid = (newState.guild ?? oldState.guild).id;
   const p = players.get(gid);
   if (!p) return;
+  if (newState.id === client.user?.id && newState.channelId) p.channelId = newState.channelId;
   const channel = newState.guild.channels.cache.get(p.channelId);
   if (!channel?.isVoiceBased()) return;
   p.setAlone(channel.members.filter((m) => !m.user.bot).size === 0);
