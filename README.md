@@ -92,7 +92,9 @@ The image bundles ffmpeg and yt-dlp, runs as a non-root user and has a health ch
 
 | File | Role |
 | --- | --- |
-| `src/index.ts` | Client and interaction handling |
+| `src/index.ts` | Entry point: routes interactions, voice events, startup and shutdown |
+| `src/state.ts` | Client, player map, saved data, DJ checks, panels |
+| `src/handle-command.ts`, `src/handle-component.ts` | Slash command handlers; button and menu handlers |
 | `src/commands.ts` | Slash command definitions |
 | `src/player.ts` | Per-server queue, voice connection, prefetch, restore |
 | `src/audio.ts` | yt-dlp and ffmpeg: lookups, streams, filters, autoplay |

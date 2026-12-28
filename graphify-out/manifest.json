@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   "src/index.ts": {
-    "mtime": 1798473448.061955,
-    "seen": 1798473476.056401,
-    "ast_hash": "41d85234657e4a755ad37dd54d689742",
+    "mtime": 1798473730.3925238,
+    "seen": 1798473743.133207,
+    "ast_hash": "49952932d27bd2ca88ce8777c6dbdecb",
     "semantic_hash": ""
   },
   "src/player.ts": {
@@ -135,6 +135,24 @@
     "mtime": 1798473428.9654582,
     "seen": 1798473476.0563998,
     "ast_hash": "71a8e41e9667a6c762e588050b876a4b",
+    "semantic_hash": ""
+  },
+  "src/handle-command.ts": {
+    "mtime": 1798473730.3884497,
+    "seen": 1798473743.133205,
+    "ast_hash": "5917ac6e967529de9dafaa7423eefe24",
+    "semantic_hash": ""
+  },
+  "src/handle-component.ts": {
+    "mtime": 1798473730.3907783,
+    "seen": 1798473743.1332061,
+    "ast_hash": "cd642789dbc40b928cfadc44dcd5af60",
+    "semantic_hash": ""
+  },
+  "src/state.ts": {
+    "mtime": 1798473741.0282784,
+    "seen": 1798473743.1332102,
+    "ast_hash": "6d0d0a8ed75504ac860f042097194ed9",
     "semantic_hash": ""
   },
   "package-lock.json": {
