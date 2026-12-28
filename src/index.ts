@@ -21,7 +21,7 @@ import { loadJson, saveJson } from './store.js';
 import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
 import { startHealthServer } from './health.js';
 import { scheduleYtDlpUpdates } from './update.js';
-import { fmt, nowPlaying, parseTime, queueEmbed } from './ui.js';
+import { fmt, nowPlaying, parseTime, queueView } from './ui.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) throw new Error('DISCORD_TOKEN is not set');
@@ -164,7 +164,7 @@ const settings = loadJson<Record<string, { djRole?: string }>>('settings.json', 
 
 /** Commands that change what is playing for everyone; limited to the DJ role when one is set. */
 const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous']);
-const DJ_BUTTONS = new Set(['np_skip', 'np_stop', 'np_prev']);
+const DJ_BUTTONS = new Set(['np_skip', 'np_stop', 'np_prev', 'np_shuffle', 'np_voldown', 'np_volup', 'np_filter']);
 
 function checkDj(member: GuildMember, p: GuildPlayer): void {
   const role = settings[member.guild.id]?.djRole;
@@ -178,14 +178,18 @@ function checkDj(member: GuildMember, p: GuildPlayer): void {
 const READ_ONLY = new Set(['nowplaying', 'queue', 'lyrics']);
 
 /** Keeps the panel message fresh until playback ends or the message disappears. */
-const panels = new Map<GuildPlayer, NodeJS.Timeout>();
+const panels = new Map<GuildPlayer, { timer: NodeJS.Timeout; msg: Message }>();
 
 function track(msg: Message, p: GuildPlayer): void {
   // One live panel per player, so repeated /nowplaying cannot pile up timers.
-  clearInterval(panels.get(p));
+  const old = panels.get(p);
+  if (old) {
+    clearInterval(old.timer);
+    if (old.msg.id !== msg.id) old.msg.delete().catch(() => {});
+  }
   const stop = () => {
     clearInterval(timer);
-    if (panels.get(p) === timer) panels.delete(p);
+    if (panels.get(p)?.timer === timer) panels.delete(p);
   };
   const timer = setInterval(async () => {
     const ui = nowPlaying(p);
@@ -199,7 +203,7 @@ function track(msg: Message, p: GuildPlayer): void {
       stop();
     }
   }, 5_000);
-  panels.set(p, timer);
+  panels.set(p, { timer, msg });
 }
 
 /** Posts the live panel once the first track has started. */
@@ -306,7 +310,8 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
 
       const menu = new StringSelectMenuBuilder()
         .setCustomId(`search_${i.id}`)
-        .setPlaceholder('Pick a track')
+        .setPlaceholder('Pick one or more tracks')
+        .setMaxValues(hits.length)
         .addOptions(
           hits.map((h, n) => ({
             label: h.title.slice(0, 100),
@@ -333,12 +338,13 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         await i.editReply({ content: 'Search timed out.', embeds: [], components: [] });
         return;
       }
-      const hit = hits[Number(picked.values[0])];
+      const chosen = picked.values.map((v) => hits[Number(v)]);
+      const hit = chosen[0];
       await picked.deferUpdate();
       const p = await ensurePlayer(i);
-      const pos = p.add(hit);
+      const pos = p.add(...chosen);
       const e = addedEmbed(pos === 0 ? '▶ Starting' : '➕ Added to queue', hit.title, hit.url,
-        pos === 0 ? 'Now playing' : `Position **#${pos}**${hit.duration ? ` • \`${fmt(hit.duration)}\`` : ''}`, hit.thumbnail);
+        chosen.length > 1 ? `${chosen.length} tracks added` : pos === 0 ? 'Now playing' : `Position **#${pos}**${hit.duration ? ` • \`${fmt(hit.duration)}\`` : ''}`, hit.thumbnail);
       await i.editReply({ embeds: [e], components: [] });
       if (pos === 0) await startPanel(i, p);
       return;
@@ -353,7 +359,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
     case 'queue': {
       const p = needPlayer(gid);
       if (!p.queue.length) throw new Error('Queue is empty');
-      await i.reply({ embeds: [queueEmbed(p)] });
+      await i.reply(queueView(p, 0));
       return;
     }
     case 'seek': {
@@ -530,6 +536,9 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
       }
       break;
     case 'np_loop': p.loop = !p.loop; break;
+    case 'np_shuffle': p.shuffle(); break;
+    case 'np_voldown': p.setVolume(Math.max(0, Math.round(p.volume * 10 - 1) / 10)); break;
+    case 'np_volup': p.setVolume(Math.min(2, Math.round(p.volume * 10 + 1) / 10)); break;
     case 'np_stop': p.destroy(); break;
   }
   // Skip needs a moment before the next track is current.
@@ -537,6 +546,41 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
   const ui = nowPlaying(p);
   if (ui) await i.update(ui);
   else await i.update({ embeds: [new EmbedBuilder().setDescription('⏹ Playback finished').setColor(0x747f8d)], components: [] });
+}
+
+/** Queue paging buttons and the remove menu, plus the panel's filter menu. */
+async function handleQueueComponent(i: ButtonInteraction | StringSelectMenuInteraction): Promise<void> {
+  const p = i.guildId ? players.get(i.guildId) : undefined;
+  if (!p?.queue.length) {
+    await i.deferUpdate();
+    return;
+  }
+  const member = i.member as GuildMember;
+  if (i.isButton()) {
+    await i.update(queueView(p, Number(i.customId.slice(3))));
+    return;
+  }
+  if (member.voice.channelId !== p.channelId) {
+    await i.reply({ content: '⚠️ Join the bot\'s voice channel to use this', ephemeral: true });
+    return;
+  }
+  try {
+    checkDj(member, p);
+  } catch (e) {
+    await i.reply({ content: `⚠️ ${(e as Error).message}`, ephemeral: true });
+    return;
+  }
+  if (i.customId === 'np_filter') {
+    p.setFilter(i.values[0] as FilterName);
+    await new Promise((r) => setTimeout(r, 800));
+    const ui = nowPlaying(p);
+    if (ui) await i.update(ui);
+    else await i.deferUpdate();
+    return;
+  }
+  // Highest index first so earlier removals don't shift the rest.
+  for (const n of i.values.map(Number).sort((a, b) => b - a)) p.remove(n);
+  await i.update(queueView(p, Number(i.customId.slice(3))));
 }
 
 client.on('interactionCreate', async (i) => {
@@ -555,7 +599,9 @@ client.on('interactionCreate', async (i) => {
   }
   try {
     if (i.isChatInputCommand() && i.inGuild()) await handleCommand(i);
+    else if (i.isButton() && i.customId.startsWith('qp_')) await handleQueueComponent(i);
     else if (i.isButton()) await handleButton(i);
+    else if (i.isStringSelectMenu() && /^(qr_|np_filter)/.test(i.customId)) await handleQueueComponent(i);
   } catch (e) {
     const content = `⚠️ ${(e as Error).message}`;
     if (!i.isRepliable()) return;

@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, StringSelectMenuBuilder } from 'discord.js';
 import { FILTERS } from './audio.js';
 import type { GuildPlayer } from './player.js';
 
@@ -27,6 +27,8 @@ export function nowPlaying(p: GuildPlayer) {
     .setDescription(bar)
     .setColor(p.paused ? 0xf0b232 : 0x5865f2)
     .setFooter({ text: `Requested by ${m.by} • Volume ${Math.round(p.volume * 100)}% • ${p.queue.length - 1} up next${p.filter !== 'off' ? ` • ${FILTERS[p.filter].label}` : ''}${p.autoplay ? ' • Autoplay' : ''}` });
+  const next = p.queue[1];
+  if (next) embed.addFields({ name: 'Up next', value: next.title.slice(0, 200) });
   if (m.url.startsWith('http')) embed.setURL(m.url);
   if (m.thumbnail) embed.setThumbnail(m.thumbnail);
 
@@ -40,24 +42,52 @@ export function nowPlaying(p: GuildPlayer) {
       .setStyle(p.loop ? ButtonStyle.Success : ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('np_stop').setLabel('⏹ Stop').setStyle(ButtonStyle.Danger),
   );
-  return { embeds: [embed], components: [row] };
+  const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId('np_shuffle').setLabel('🔀 Shuffle').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('np_voldown').setLabel('🔉 -10%').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('np_volup').setLabel('🔊 +10%').setStyle(ButtonStyle.Secondary),
+  );
+  const filters = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId('np_filter')
+      .setPlaceholder('Audio filter')
+      .addOptions(Object.entries(FILTERS).map(([value, f]) => ({ label: f.label, value, default: value === p.filter }))),
+  );
+  return { embeds: [embed], components: [row, row2, filters] };
 }
 
-export function queueEmbed(p: GuildPlayer) {
-  let total = 0;
-  let lines = '';
-  p.queue.forEach((m, i) => {
-    total += m.duration ?? 0;
-    if (i > 10) return;
-    const dur = m.duration ? fmt(m.duration) : '?';
-    lines += i === 0 ? `▶ **${m.title}** \`${dur}\`\n\n` : `\`${i}.\` ${m.title} \`${dur}\`\n`;
-  });
-  if (p.queue.length > 11) lines += `…and ${p.queue.length - 11} more\n`;
-  return new EmbedBuilder()
+const PAGE = 10;
+
+/** One page of upcoming tracks, with page buttons and a menu to remove tracks from the page. */
+export function queueView(p: GuildPlayer, page: number) {
+  const upcoming = p.queue.length - 1;
+  const pages = Math.max(1, Math.ceil(upcoming / PAGE));
+  page = Math.min(Math.max(page, 0), pages - 1);
+  const first = 1 + page * PAGE;
+  const slice = p.queue.slice(first, first + PAGE);
+  const total = p.queue.reduce((s, m) => s + (m.duration ?? 0), 0);
+  const cur = p.queue[0];
+  const lines = slice.map((m, n) => `\`${first + n}.\` ${m.title} \`${m.duration ? fmt(m.duration) : '?'}\``).join('\n');
+  const embed = new EmbedBuilder()
     .setTitle('Queue')
-    .setDescription(lines)
+    .setDescription(`▶ **${cur.title}**\n\n${lines || '*Nothing up next*'}`.slice(0, 4000))
     .setColor(0x5865f2)
-    .setFooter({ text: `${p.queue.length} tracks • ${fmt(total)} total` });
+    .setFooter({ text: `Page ${page + 1}/${pages} • ${p.queue.length} tracks • ${fmt(total)} total` });
+  const components: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] = [];
+  if (slice.length) {
+    components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`qr_${page}`)
+        .setPlaceholder('Remove tracks…')
+        .setMaxValues(slice.length)
+        .addOptions(slice.map((m, n) => ({ label: `${first + n}. ${m.title}`.slice(0, 100), value: String(first + n) }))),
+    ));
+  }
+  components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId(`qp_${page - 1}`).setLabel('◀').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+    new ButtonBuilder().setCustomId(`qp_${page + 1}`).setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
+  ));
+  return { embeds: [embed], components };
 }
 
 /** Accepts 90, 1:30 or 1:02:03 and returns seconds. */
