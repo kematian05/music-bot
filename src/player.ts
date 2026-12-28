@@ -34,6 +34,10 @@ export class GuildPlayer {
   volume = 1;
   loop = false;
   autoplay = false;
+  maxQueue = MAX_QUEUE;
+  /** 0 means no per-person limit. */
+  perUser = 0;
+  onPlayed: (m: Meta) => void = () => {};
   filter: FilterName = 'off';
   private dead = false;
   private player: AudioPlayer;
@@ -107,7 +111,11 @@ export class GuildPlayer {
 
   /** Adds tracks and returns the queue position of the first one (0 means it starts now). */
   add(...metas: Meta[]): number {
-    if (this.queue.length + metas.length > MAX_QUEUE) throw new Error(`The queue is full (max ${MAX_QUEUE} tracks)`);
+    if (this.queue.length + metas.length > this.maxQueue) throw new Error(`The queue is full (max ${this.maxQueue} tracks)`);
+    const by = metas[0]?.by;
+    if (this.perUser && by !== 'Autoplay' && this.queue.filter((m) => m.by === by).length + metas.length > this.perUser) {
+      throw new Error(`You can have up to ${this.perUser} tracks in the queue`);
+    }
     this.clearIdle();
     const first = this.queue.length;
     this.queue.push(...metas);
@@ -204,6 +212,7 @@ export class GuildPlayer {
     const done = this.queue.shift();
     if (done) {
       this.history.push(done);
+      if (!failed) this.onPlayed(done);
       if (this.history.length > 50) this.history.shift();
     }
     if (done && this.loop && !failed) this.queue.push(done);

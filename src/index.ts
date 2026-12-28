@@ -4,6 +4,7 @@ import {
   ComponentType,
   StringSelectMenuBuilder,
   StringSelectMenuInteraction,
+  ChannelType,
   ChatInputCommandInteraction,
   Client,
   EmbedBuilder,
@@ -16,9 +17,10 @@ import {
   SlashCommandBuilder,
 } from 'discord.js';
 import { FILTERS, assertPublicUrl, FilterName, Meta, MAX_PLAYLIST, cleanTitle, lyrics, isPlaylistUrl, isUrl, resolve, resolvePlaylist, search, suggestions } from './audio.js';
-import { GuildPlayer, Snapshot } from './player.js';
+import { GuildPlayer, MAX_QUEUE, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
 import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
+import { isLinkUrl, linkLabel, readLink } from './links.js';
 import { startHealthServer } from './health.js';
 import { scheduleYtDlpUpdates } from './update.js';
 import { fmt, nowPlaying, parseTime, historyView, queueView } from './ui.js';
@@ -85,6 +87,23 @@ const commands = [
     )
     .addSubcommand((c) => c.setName('clear').setDescription('Remove the DJ role so everyone in the channel can control the bot'))
     .addSubcommand((c) => c.setName('show').setDescription('Show the current DJ role')),
+  new SlashCommandBuilder()
+    .setName('settings')
+    .setDescription('Server limits and command channel (server managers only)')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((c) =>
+      c.setName('set').setDescription('Change one or more settings')
+        .addIntegerOption((o) => o.setName('max_queue').setDescription('Max tracks in the queue').setMinValue(1).setMaxValue(500))
+        .addIntegerOption((o) => o.setName('per_user').setDescription('Max queued tracks per person (0 = no limit)').setMinValue(0).setMaxValue(500))
+        .addChannelOption((o) => o.setName('channel').setDescription('Only allow music commands in this channel').addChannelTypes(ChannelType.GuildText)),
+    )
+    .addSubcommand((c) => c.setName('reset').setDescription('Remove the limits and the channel restriction'))
+    .addSubcommand((c) => c.setName('show').setDescription('Show the current settings')),
+  new SlashCommandBuilder().setName('stats').setDescription('Uptime, servers, tracks played and this server\'s top tracks'),
+  new SlashCommandBuilder()
+    .setName('radio')
+    .setDescription('Start an endless station from a song, artist or genre (YouTube)')
+    .addStringOption((o) => o.setName('query').setDescription('Song, artist or genre').setRequired(true)),
   new SlashCommandBuilder()
     .setName('lyrics')
     .setDescription('Show lyrics for the current track or a search')
@@ -160,6 +179,7 @@ async function restoreSessions(): Promise<void> {
       const channel = await guild.channels.fetch(snap.channelId);
       if (!channel?.isVoiceBased() || channel.members.filter((m) => !m.user.bot).size === 0) continue;
       const p = await GuildPlayer.create(channel, () => players.delete(gid));
+      p.onPlayed = (m) => countPlayed(gid, m);
       players.set(gid, p);
       p.setVolume(snap.volume);
       p.loop = snap.loop;
@@ -171,7 +191,7 @@ async function restoreSessions(): Promise<void> {
   }
 }
 
-const settings = loadJson<Record<string, { djRole?: string }>>('settings.json', {});
+const settings = loadJson<Record<string, { djRole?: string; maxQueue?: number; perUser?: number; channelId?: string }>>('settings.json', {});
 
 /** Commands that change what is playing for everyone; limited to the DJ role when one is set. */
 const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous', 'move', 'skipto']);
@@ -184,6 +204,17 @@ function checkDj(member: GuildMember, p: GuildPlayer): void {
   const humans = member.voice.channel?.members.filter((m) => !m.user.bot).size ?? 0;
   if (humans <= 1 && member.voice.channelId === p.channelId) return;
   throw new Error('Only the DJ role can do that');
+}
+
+const stats = loadJson<{ played: number; guilds: Record<string, Record<string, { title: string; n: number }>> }>('stats.json', { played: 0, guilds: {} });
+
+function countPlayed(gid: string, m: Meta): void {
+  stats.played++;
+  const g = (stats.guilds[gid] ??= {});
+  g[m.url] = { title: m.title, n: (g[m.url]?.n ?? 0) + 1 };
+  // shortcut: keeps the 200 most played per server, enough for a top list
+  const keys = Object.keys(g);
+  if (keys.length > 200) delete g[keys.sort((a, b) => g[a].n - g[b].n)[0]];
 }
 
 const READ_ONLY = new Set(['nowplaying', 'queue', 'lyrics']);
@@ -257,7 +288,8 @@ async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer
     let pending = joining.get(gid);
     if (!pending) {
       pending = GuildPlayer.create(channel, () => players.delete(gid)).then((created) => {
-        players.set(gid, created);
+        created.onPlayed = (m) => countPlayed(gid, m);
+      players.set(gid, created);
         return created;
       }).finally(() => joining.delete(gid));
       joining.set(gid, pending);
@@ -265,6 +297,9 @@ async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer
     p = await pending;
     sameChannel(i.member as GuildMember, p);
   }
+  const cfg = settings[gid];
+  p.maxQueue = cfg?.maxQueue ?? MAX_QUEUE;
+  p.perUser = cfg?.perUser ?? 0;
   const notices = i.channel?.isSendable() ? i.channel : null;
   if (notices) p.notify = (m) => void notices.send(m).catch(() => {});
   return p;
@@ -273,7 +308,9 @@ async function ensurePlayer(i: ChatInputCommandInteraction): Promise<GuildPlayer
 async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
   const gid = i.guildId!;
   const cmd = i.commandName;
-  if (cmd !== 'play' && cmd !== 'search' && cmd !== 'playlist' && cmd !== 'dj' && !READ_ONLY.has(cmd)) {
+  const only = settings[gid]?.channelId;
+  if (only && i.channelId !== only && cmd !== 'settings' && cmd !== 'dj') throw new Error(`Use music commands in <#${only}>`);
+  if (cmd !== 'play' && cmd !== 'search' && cmd !== 'playlist' && cmd !== 'dj' && cmd !== 'settings' && cmd !== 'stats' && cmd !== 'radio' && !READ_ONLY.has(cmd)) {
     const p = needPlayer(gid);
     sameChannel(i.member as GuildMember, p);
     if (DJ_ONLY.has(cmd)) checkDj(i.member as GuildMember, p);
@@ -286,19 +323,20 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         ? q
         : `${i.options.getString('source') === 'sc' ? 'scsearch1' : 'ytsearch1'}:${q}`;
       if (isUrl(q)) assertPublicUrl(q);
-      if (isSpotifyUrl(q)) {
-        const sp = await readSpotify(q);
+      if (isSpotifyUrl(q) || isLinkUrl(q)) {
+        const label = isSpotifyUrl(q) ? 'Spotify' : linkLabel(q);
+        const sp = isSpotifyUrl(q) ? await readSpotify(q) : await readLink(q);
         const metas = sp.items.map((it) => toMeta(it, sp.thumbnail, i.user.username));
         const p = await ensurePlayer(i);
         const pos = p.add(...metas);
         const total = metas.reduce((a, t) => a + (t.duration ?? 0), 0);
         const e = addedEmbed(
-          sp.kind === 'track' ? '➕ Added to queue (Spotify → YouTube)' : `➕ Spotify ${sp.kind} added`,
+          sp.kind === 'track' ? `➕ Added to queue (${label} → YouTube)` : `➕ ${label} ${sp.kind} added`,
           sp.name, q,
           sp.kind === 'track'
             ? (pos === 0 ? 'Now playing' : `Position **#${pos}**`)
             : `**${metas.length}** tracks • \`${fmt(total)}\`\nMatched on YouTube as each track starts.`,
-          sp.thumbnail, 0x1db954,
+          sp.thumbnail, label === 'Spotify' ? 0x1db954 : 0x57f287,
         );
         await i.editReply({ embeds: [e] });
         if (pos === 0) await startPanel(i, p);
@@ -464,6 +502,46 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       } else {
         await i.reply(cfg.djRole ? `🎧 DJ role: <@&${cfg.djRole}>` : 'No DJ role set');
       }
+      return;
+    }
+    case 'settings': {
+      const sub = i.options.getSubcommand();
+      const cfg = (settings[gid] ??= {});
+      if (sub === 'set') {
+        cfg.maxQueue = i.options.getInteger('max_queue') ?? cfg.maxQueue;
+        cfg.perUser = i.options.getInteger('per_user') ?? cfg.perUser;
+        cfg.channelId = i.options.getChannel('channel')?.id ?? cfg.channelId;
+      } else if (sub === 'reset') {
+        delete cfg.maxQueue; delete cfg.perUser; delete cfg.channelId;
+      }
+      saveJson('settings.json', settings);
+      await i.reply(`⚙️ Max queue: ${cfg.maxQueue ?? MAX_QUEUE} • Per person: ${cfg.perUser || 'no limit'} • Channel: ${cfg.channelId ? `<#${cfg.channelId}>` : 'any'}`);
+      return;
+    }
+    case 'stats': {
+      const top = Object.values(stats.guilds[gid] ?? {}).sort((a, b) => b.n - a.n).slice(0, 5)
+        .map((t, n) => `\`${n + 1}.\` ${t.title} (${t.n}×)`).join('\n') || '*Nothing played yet*';
+      const up = Math.floor(process.uptime());
+      await i.reply({ embeds: [new EmbedBuilder().setTitle('Stats').setColor(0x5865f2).addFields(
+        { name: 'Uptime', value: fmt(up), inline: true },
+        { name: 'Servers', value: String(client.guilds.cache.size), inline: true },
+        { name: 'Playing now', value: String(players.size), inline: true },
+        { name: 'Tracks played', value: String(stats.played), inline: true },
+        { name: 'Ping', value: `${client.ws.ping} ms`, inline: true },
+        { name: 'Top tracks here', value: top },
+      )] });
+      return;
+    }
+    case 'radio': {
+      await i.deferReply();
+      const q = i.options.getString('query', true);
+      const hits = await search(q, 'yt', i.user.username, 5);
+      if (!hits.length) throw new Error('No results');
+      const p = await ensurePlayer(i);
+      const pos = p.add(...hits);
+      p.autoplay = true;
+      await i.editReply({ embeds: [addedEmbed('📻 Radio', q, null, `Started with ${hits.length} tracks, then related songs keep playing (autoplay on). Use /stop to end.`, hits[0].thumbnail)] });
+      if (pos === 0) await startPanel(i, p);
       return;
     }
     case 'lyrics': {
@@ -708,12 +786,16 @@ client.once('clientReady', async (c) => {
   startHealthServer(() => client.isReady());
   scheduleYtDlpUpdates();
   await restoreSessions();
-  setInterval(saveSessions, 10_000);
+  setInterval(() => {
+    saveSessions();
+    saveJson('stats.json', stats);
+  }, 10_000);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     saveSessions();
+    saveJson('stats.json', stats);
     process.exit(0);
   });
 }

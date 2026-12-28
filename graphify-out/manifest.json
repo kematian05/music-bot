@@ -36,9 +36,9 @@
     "semantic_hash": ""
   },
   "src/audio.ts": {
-    "mtime": 1798439030.1381278,
-    "seen": 1798464854.082517,
-    "ast_hash": "8a31e4a169132a8ca6b199611444aabd",
+    "mtime": 1798466241.8826482,
+    "seen": 1798466357.59843,
+    "ast_hash": "27d89fa9b20fcdfac2a69ac7153d0260",
     "semantic_hash": ""
   },
   "src/health.ts": {
@@ -48,15 +48,15 @@
     "semantic_hash": ""
   },
   "src/index.ts": {
-    "mtime": 1798465583.941954,
-    "seen": 1798465750.790625,
-    "ast_hash": "b8408c471e8d630c735e991d62efb221",
+    "mtime": 1798466252.1760619,
+    "seen": 1798466357.5984309,
+    "ast_hash": "2dbed995c531c174fe50769ce7eab9c4",
     "semantic_hash": ""
   },
   "src/player.ts": {
-    "mtime": 1798439030.13843,
-    "seen": 1798464854.082518,
-    "ast_hash": "fb138c47e91e834ccf14730aa17a7a40",
+    "mtime": 1798466241.8828027,
+    "seen": 1798466357.598432,
+    "ast_hash": "e5ba8c5685e6d720af7d5dcb9ac5f056",
     "semantic_hash": ""
   },
   "src/spotify.ts": {
@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "src/ui.ts": {
-    "mtime": 1798465583.941483,
-    "seen": 1798465750.790627,
-    "ast_hash": "e5096fad3f5e33e9f34de8495ac5e65d",
+    "mtime": 1798466241.882933,
+    "seen": 1798466357.598434,
+    "ast_hash": "d98fc11f5756153d6385c4a762d17e1e",
     "semantic_hash": ""
   },
   "src/update.ts": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798440205.0332963,
-    "seen": 1798464854.0825229,
-    "ast_hash": "287fcbb528e0e526ac1f25a09c272799",
+    "mtime": 1798466332.0960505,
+    "seen": 1798466357.598437,
+    "ast_hash": "51afb8b77eaec80e1da0f2a157ab1bc3",
     "semantic_hash": ""
   },
   "package-lock.json": {

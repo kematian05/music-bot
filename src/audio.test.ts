@@ -31,3 +31,10 @@ test('toMetaLine drops lines without a usable url', () => {
   assert.equal(toMetaLine('t', 'NA', '10', 'NA', 'me'), null);
   assert.equal(toMetaLine('t', 'https://x.y/z', '10.5', 'NA', 'me')?.duration, 10);
 });
+
+import { isoSeconds } from './links.js';
+test('isoSeconds', () => {
+  assert.equal(isoSeconds('PT6M3S'), 363);
+  assert.equal(isoSeconds('PT1H2M3S'), 3723);
+  assert.equal(isoSeconds('x'), null);
+});
