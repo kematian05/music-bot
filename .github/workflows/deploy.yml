@@ -36,7 +36,12 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
           # VM_HOST_KEY: the VM's line from `ssh-keyscan <host>`, taken once from a trusted network.
+          if [ -z "$HOST_KEY" ]; then
+            echo "::error::VM_HOST_KEY is missing. Add the VM's trusted known_hosts line as a repository secret."
+            exit 1
+          fi
           printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
+          ssh-keygen -lf ~/.ssh/known_hosts >/dev/null
 
       - name: Copy files to the VM
         env:
