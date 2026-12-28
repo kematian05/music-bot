@@ -5,6 +5,8 @@ services:
     env_file: .env
     environment:
       DATA_DIR: /data
+      # Keeps yt-dlp's solved YouTube player data across redeploys.
+      XDG_CACHE_HOME: /data/cache
     volumes:
       - botdata:/data
 

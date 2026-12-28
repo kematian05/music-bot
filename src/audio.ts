@@ -48,17 +48,24 @@ export interface Meta {
   by: string;
 }
 
-/** Ask yt-dlp for the first match's details. */
+/**
+ * Ask yt-dlp for the first match's details. Searches use a flat lookup, which skips YouTube's
+ * slow JavaScript challenge (the audio step solves it once, when the track actually starts).
+ */
 export async function resolve(target: string, by: string): Promise<Meta> {
+  const flat = /^(ytm?search|scsearch)\d*:/.test(target);
   try {
     const { stdout } = await ytdlp(target, [
       '--no-playlist', '--playlist-items', '1',
-      '--print', '%(title)s', '--print', '%(webpage_url)s',
-      '--print', '%(duration)s', '--print', '%(thumbnail)s',
+      ...(flat ? ['--flat-playlist'] : []),
+      '--print', '%(title)s',
+      '--print', flat ? '%(url)s' : '%(webpage_url)s',
+      '--print', '%(duration)s',
+      '--print', flat ? '%(thumbnails.-1.url)s' : '%(thumbnail)s',
       target,
     ], { timeout: 30_000 });
     const [title, url, dur, thumb] = stdout.split('\n');
-    if (!title || !url) throw new Error('No results');
+    if (!title || !url?.startsWith('http')) throw new Error('No results');
     const duration = Number.parseFloat(dur);
     return {
       title,
