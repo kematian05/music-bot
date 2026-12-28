@@ -321,6 +321,23 @@ export class GuildPlayer {
     this.schedulePrefetch();
   }
 
+  move(from: number, to: number): Meta | undefined {
+    const n = this.queue.length;
+    if (from < 1 || from >= n || to < 1 || to >= n) return undefined;
+    const [m] = this.queue.splice(from, 1);
+    this.queue.splice(to, 0, m);
+    this.schedulePrefetch();
+    return m;
+  }
+
+  /** Drops everything before upcoming track `index`, then skips to it. */
+  skipTo(index: number): Meta | undefined {
+    if (index < 1 || index >= this.queue.length) return undefined;
+    this.queue.splice(1, index - 1);
+    this.skip();
+    return this.queue[1];
+  }
+
   remove(index: number): Meta | undefined {
     if (index < 1 || index >= this.queue.length) return undefined;
     const removed = this.queue.splice(index, 1)[0];

@@ -21,7 +21,7 @@ import { loadJson, saveJson } from './store.js';
 import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
 import { startHealthServer } from './health.js';
 import { scheduleYtDlpUpdates } from './update.js';
-import { fmt, nowPlaying, parseTime, queueView } from './ui.js';
+import { fmt, nowPlaying, parseTime, historyView, queueView } from './ui.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) throw new Error('DISCORD_TOKEN is not set');
@@ -110,6 +110,17 @@ const commands = [
     .setName('remove')
     .setDescription('Remove a track from the queue by its number')
     .addIntegerOption((o) => o.setName('number').setDescription('Number shown in /queue').setMinValue(1).setRequired(true)),
+  new SlashCommandBuilder()
+    .setName('move')
+    .setDescription('Move an upcoming track to another position')
+    .addIntegerOption((o) => o.setName('from').setDescription('Current number in /queue').setMinValue(1).setRequired(true))
+    .addIntegerOption((o) => o.setName('to').setDescription('New number').setMinValue(1).setRequired(true)),
+  new SlashCommandBuilder()
+    .setName('skipto')
+    .setDescription('Skip ahead to a track in the queue')
+    .addIntegerOption((o) => o.setName('number').setDescription('Number shown in /queue').setMinValue(1).setRequired(true)),
+  new SlashCommandBuilder().setName('history').setDescription('Show recently played tracks and queue them again'),
+  new SlashCommandBuilder().setName('voteskip').setDescription('Vote to skip; skips when most listeners agree'),
   new SlashCommandBuilder().setName('clear').setDescription('Clear the upcoming tracks (keeps the current one)'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop playback, clear the queue and leave'),
 ].map((c) => c.toJSON());
@@ -163,7 +174,7 @@ async function restoreSessions(): Promise<void> {
 const settings = loadJson<Record<string, { djRole?: string }>>('settings.json', {});
 
 /** Commands that change what is playing for everyone; limited to the DJ role when one is set. */
-const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous']);
+const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous', 'move', 'skipto']);
 const DJ_BUTTONS = new Set(['np_skip', 'np_stop', 'np_prev', 'np_shuffle', 'np_voldown', 'np_volup', 'np_filter']);
 
 function checkDj(member: GuildMember, p: GuildPlayer): void {
@@ -176,6 +187,26 @@ function checkDj(member: GuildMember, p: GuildPlayer): void {
 }
 
 const READ_ONLY = new Set(['nowplaying', 'queue', 'lyrics']);
+
+/** Skip votes for the track that is playing; a new track starts a fresh count. */
+const votes = new Map<GuildPlayer, { url: string; ids: Set<string> }>();
+
+/** Registers a vote and skips once more than half of the listeners agree. Returns a status line. */
+function voteSkip(member: GuildMember, p: GuildPlayer): string {
+  const url = p.current?.url;
+  if (!url) throw new Error('Nothing is playing');
+  let v = votes.get(p);
+  if (!v || v.url !== url) votes.set(p, (v = { url, ids: new Set() }));
+  v.ids.add(member.id);
+  const humans = member.voice.channel?.members.filter((m) => !m.user.bot).size ?? 1;
+  const need = Math.floor(humans / 2) + 1;
+  if (v.ids.size >= need) {
+    votes.delete(p);
+    p.skip();
+    return '⏭ Vote passed, skipped';
+  }
+  return `🗳 Skip votes: ${v.ids.size}/${need}`;
+}
 
 /** Keeps the panel message fresh until playback ends or the message disappears. */
 const panels = new Map<GuildPlayer, { timer: NodeJS.Timeout; msg: Message }>();
@@ -498,6 +529,24 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       await i.reply(removed ? `🗑 Removed **${removed.title}**` : 'No track with that number');
       return;
     }
+    case 'move': {
+      const m = needPlayer(gid).move(i.options.getInteger('from', true), i.options.getInteger('to', true));
+      await i.reply(m ? `↕ Moved **${m.title}**` : 'Use numbers from /queue');
+      return;
+    }
+    case 'skipto': {
+      const m = needPlayer(gid).skipTo(i.options.getInteger('number', true));
+      await i.reply(m ? `⏭ Skipping to **${m.title}**` : 'No track with that number');
+      return;
+    }
+    case 'history': {
+      const p = needPlayer(gid);
+      await i.reply(historyView(p));
+      return;
+    }
+    case 'voteskip':
+      await i.reply(voteSkip(i.member as GuildMember, needPlayer(gid)));
+      return;
     case 'clear':
       await i.reply(`🧹 Cleared ${needPlayer(gid).clear()} tracks`);
       return;
@@ -536,6 +585,28 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
       }
       break;
     case 'np_loop': p.loop = !p.loop; break;
+    case 'np_vote': {
+      const msg = voteSkip(i.member as GuildMember, p);
+      await i.reply({ content: msg, ephemeral: true });
+      return;
+    }
+    case 'np_like': {
+      const cur = p.current;
+      const mine = (playlists[i.user.id] ??= {});
+      const list = (mine['Favorites'] ??= []);
+      let msg = '❤ Already in your Favorites';
+      if (cur && !list.some((t) => t.url === cur.url)) {
+        if (list.length >= 100) msg = '⚠️ Favorites is full (100 tracks)';
+        else {
+          const { title, url, duration, thumbnail } = cur;
+          list.push({ title, url, duration, thumbnail, by: i.user.username });
+          saveJson('playlists.json', playlists);
+          msg = '❤ Saved to Favorites. Play it with `/playlist play Favorites`';
+        }
+      }
+      await i.reply({ content: msg, ephemeral: true });
+      return;
+    }
     case 'np_shuffle': p.shuffle(); break;
     case 'np_voldown': p.setVolume(Math.max(0, Math.round(p.volume * 10 - 1) / 10)); break;
     case 'np_volup': p.setVolume(Math.min(2, Math.round(p.volume * 10 + 1) / 10)); break;
@@ -562,6 +633,12 @@ async function handleQueueComponent(i: ButtonInteraction | StringSelectMenuInter
   }
   if (member.voice.channelId !== p.channelId) {
     await i.reply({ content: '⚠️ Join the bot\'s voice channel to use this', ephemeral: true });
+    return;
+  }
+  if (i.customId === 'hq') {
+    const recent = p.history.slice(-10).reverse();
+    p.add(...i.values.map((v) => ({ ...recent[Number(v)], by: i.user.username })));
+    await i.update({ content: `➕ Queued ${i.values.length} track(s)`, embeds: [], components: [] });
     return;
   }
   try {
@@ -601,7 +678,7 @@ client.on('interactionCreate', async (i) => {
     if (i.isChatInputCommand() && i.inGuild()) await handleCommand(i);
     else if (i.isButton() && i.customId.startsWith('qp_')) await handleQueueComponent(i);
     else if (i.isButton()) await handleButton(i);
-    else if (i.isStringSelectMenu() && /^(qr_|np_filter)/.test(i.customId)) await handleQueueComponent(i);
+    else if (i.isStringSelectMenu() && /^(qr_|np_filter|hq)/.test(i.customId)) await handleQueueComponent(i);
   } catch (e) {
     const content = `⚠️ ${(e as Error).message}`;
     if (!i.isRepliable()) return;

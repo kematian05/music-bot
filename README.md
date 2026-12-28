@@ -6,10 +6,10 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 
 - **Sources:** YouTube and SoundCloud search, direct links, and YouTube playlists (up to a capped number of tracks).
 - **Spotify:** track, album and playlist links are read from Spotify's public embed page and each track is matched on YouTube when it starts playing. Private lists don't work.
-- **Live now-playing panel:** progress bar and buttons (skip, stop, previous) that refresh every few seconds.
-- **Queue tools:** loop, shuffle, seek, replay, previous, remove, and autoplay of related YouTube tracks when the queue ends.
-- **Filters:** bass boost, nightcore, vaporwave and 8D audio.
-- **Saved playlists:** save the current queue per user and play it again later.
+- **Live now-playing panel:** progress bar, up-next, and buttons (previous, pause, skip, loop, stop, shuffle, volume, vote skip, like) plus a filter menu, refreshed every few seconds. A new panel replaces the old one.
+- **Queue tools:** paged queue with a remove menu, move, skip to, history, vote skip, loop, shuffle, seek, replay, previous, remove, and autoplay of related YouTube tracks when the queue ends.
+- **Filters:** bass boost, nightcore, vaporwave, 8D audio, treble boost, karaoke, reverb and 1.25x speed.
+- **Saved playlists:** save the current queue per user and play it again later. The ❤ button adds tracks to a "Favorites" playlist.
 - **DJ role:** limit skip, stop, volume and other controls to a role.
 - **Lyrics** for the current track or a search.
 - **Resilient:** the next track is prefetched, queues are restored after a restart, the bot leaves when idle or alone, and yt-dlp updates itself on startup and daily.
@@ -19,13 +19,16 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 | Command | Description |
 | --- | --- |
 | `/play <query> [source]` | Play a URL or search (YouTube by default, or SoundCloud) |
-| `/search <query> [source]` | Pick from the top 5 results |
-| `/nowplaying`, `/queue` | Show the live player panel or the queue |
+| `/search <query> [source]` | Pick one or more of the top 5 results |
+| `/nowplaying`, `/queue` | Show the live player panel or the paged queue (with a remove menu) |
 | `/skip`, `/pause`, `/resume`, `/stop` | Playback control (`/stop` clears the queue and leaves) |
 | `/seek <time>`, `/replay`, `/previous` | Jump to `1:30`, restart the track, or go back |
 | `/volume <0-200>` | Set the volume |
 | `/loop`, `/shuffle`, `/autoplay` | Loop the queue, shuffle upcoming tracks, keep playing related songs |
 | `/remove <number>`, `/clear` | Edit the queue |
+| `/move <from> <to>`, `/skipto <number>` | Reorder the queue or jump ahead |
+| `/history` | Recently played tracks, with a menu to queue them again |
+| `/voteskip` | Skip when most listeners in the voice channel agree |
 | `/filter <effect>` | Apply an audio effect (or turn it off) |
 | `/playlist save\|play\|list\|delete` | Manage your saved playlists |
 | `/dj set\|clear\|show` | Restrict controls to a role (needs Manage Server) |

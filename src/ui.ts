@@ -46,6 +46,8 @@ export function nowPlaying(p: GuildPlayer) {
     new ButtonBuilder().setCustomId('np_shuffle').setLabel('🔀 Shuffle').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('np_voldown').setLabel('🔉 -10%').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('np_volup').setLabel('🔊 +10%').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('np_vote').setLabel('🗳 Vote skip').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('np_like').setLabel('❤ Like').setStyle(ButtonStyle.Secondary),
   );
   const filters = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
     new StringSelectMenuBuilder()
@@ -88,6 +90,22 @@ export function queueView(p: GuildPlayer, page: number) {
     new ButtonBuilder().setCustomId(`qp_${page + 1}`).setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
   ));
   return { embeds: [embed], components };
+}
+
+/** Recently played tracks (newest first) with a menu to queue them again. */
+export function historyView(p: GuildPlayer) {
+  const recent = p.history.slice(-10).reverse();
+  const embed = new EmbedBuilder()
+    .setTitle('Recently played')
+    .setDescription(recent.map((m, n) => `\`${n + 1}.\` ${m.title}`).join('\n') || '*Nothing played yet*')
+    .setColor(0x5865f2);
+  if (!recent.length) return { embeds: [embed], components: [] };
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId('hq')
+    .setPlaceholder('Queue again…')
+    .setMaxValues(recent.length)
+    .addOptions(recent.map((m, n) => ({ label: `${n + 1}. ${m.title}`.slice(0, 100), value: String(n) })));
+  return { embeds: [embed], components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)] };
 }
 
 /** Accepts 90, 1:30 or 1:02:03 and returns seconds. */
