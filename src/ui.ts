@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, StringSelectMenuBuilder } from 'discord.js';
 import { FILTERS } from './audio.js';
+import type { Meta } from './audio.js';
 import type { GuildPlayer } from './player.js';
 
 export const fmt = (s: number): string => {
@@ -58,6 +59,10 @@ export function nowPlaying(p: GuildPlayer) {
   return { embeds: [embed], components: [row, row2, filters] };
 }
 
+/** Menu value that survives the queue changing: position plus the end of the url, checked on click. */
+export const pickValue = (n: number, m: Meta): string => `${n}:${m.url.slice(-80)}`;
+export const pickMatches = (value: string, m: Meta | undefined): boolean => !!m && value.slice(value.indexOf(':') + 1) === m.url.slice(-80);
+
 const PAGE = 10;
 
 /** One page of upcoming tracks, with page buttons and a menu to remove tracks from the page. */
@@ -82,7 +87,7 @@ export function queueView(p: GuildPlayer, page: number) {
         .setCustomId(`qr_${page}`)
         .setPlaceholder('Remove tracks…')
         .setMaxValues(slice.length)
-        .addOptions(slice.map((m, n) => ({ label: `${first + n}. ${m.title}`.slice(0, 100), value: String(first + n) }))),
+        .addOptions(slice.map((m, n) => ({ label: `${first + n}. ${m.title}`.slice(0, 100), value: pickValue(first + n, m) }))),
     ));
   }
   components.push(new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -104,7 +109,7 @@ export function historyView(p: GuildPlayer) {
     .setCustomId('hq')
     .setPlaceholder('Queue again…')
     .setMaxValues(recent.length)
-    .addOptions(recent.map((m, n) => ({ label: `${n + 1}. ${m.title}`.slice(0, 100), value: String(n) })));
+    .addOptions(recent.map((m, n) => ({ label: `${n + 1}. ${m.title}`.slice(0, 100), value: pickValue(n, m) })));
   return { embeds: [embed], components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)] };
 }
 

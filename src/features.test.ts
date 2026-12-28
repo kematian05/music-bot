@@ -4,6 +4,8 @@ import { FILTERS, type Meta } from './audio.js';
 import { GuildPlayer } from './player.js';
 import { historyView, nowPlaying, queueView } from './ui.js';
 import { isLinkUrl, readLink } from './links.js';
+import { addFavorite, castVote, countPlayed, type Stats } from './social.js';
+import { pickMatches, pickValue } from './ui.js';
 
 const meta = (n: number, by = 'u'): Meta => ({ title: `t${n}`, url: `https://x/${n}`, duration: 60, thumbnail: null, by });
 
@@ -33,6 +35,8 @@ test('skipTo drops the tracks in between and rejects bad numbers', () => {
   assert.equal(p.skipTo(3)?.title, 't3');
   assert.equal(titles(p), 't0,t3,t4');
   assert.equal(p.skipTo(9), undefined);
+  const q = player(3);
+  assert.equal(q.skipTo(2)?.title, 't2');
   p.destroy();
 });
 
@@ -114,4 +118,50 @@ test('readLink parses Deezer and Apple Music responses', async () => {
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test('vote skip counts only people still listening', () => {
+  const ears = new Set(['a', 'b', 'c', 'd']);
+  let r = castVote(undefined, 'u', 'a', ears);
+  r = castVote(r.votes, 'u', 'b', ears);
+  assert.equal(r.passed, false);
+  ears.delete('b');
+  r = castVote(r.votes, 'u', 'c', new Set(['a', 'c', 'd']));
+  assert.deepEqual([r.count, r.need, r.passed], [2, 2, true]);
+  assert.equal(castVote(r.votes, 'other', 'a', ears).count, 1);
+});
+
+test('top tracks: counts plays and never drops the track just added', () => {
+  const s: Stats = { played: 0, guilds: {} };
+  for (let i = 0; i < 200; i++) { countPlayed(s, 'g', meta(i)); countPlayed(s, 'g', meta(i)); }
+  countPlayed(s, 'g', meta(999));
+  assert.equal(s.played, 401);
+  assert.equal(s.guilds.g[meta(999).url].n, 1);
+  assert.equal(Object.keys(s.guilds.g).length, 200);
+});
+
+test('favorites: add once, cap at 100', () => {
+  const list: Meta[] = [];
+  assert.match(addFavorite(list, meta(1), 'me'), /Saved/);
+  assert.match(addFavorite(list, meta(1), 'me'), /Already/);
+  for (let i = 2; i <= 100; i++) addFavorite(list, meta(i), 'me');
+  assert.match(addFavorite(list, meta(500), 'me'), /full/);
+  assert.equal(list.length, 100);
+});
+
+test('menu values go stale when the track at that position changed', () => {
+  const v = pickValue(2, meta(2));
+  assert.ok(pickMatches(v, meta(2)));
+  assert.ok(!pickMatches(v, meta(3)));
+  assert.ok(!pickMatches(v, undefined));
+});
+
+test('Apple Music playlist pages keep tracks under "track"', async () => {
+  const real = globalThis.fetch;
+  const ld = { name: 'Hits', track: [{ name: 'S', duration: 'PT1M', url: 'https://m/1', byArtist: [{ name: 'Z' }] }] };
+  globalThis.fetch = (async () => ({ ok: true, text: async () => `<script id=schema:music-playlist type="application/ld+json">${JSON.stringify(ld)}</script>` })) as any;
+  try {
+    const r = await readLink('https://music.apple.com/us/playlist/hits/pl.abc');
+    assert.deepEqual([r.items.length, r.items[0].title], [1, 'S — Z']);
+  } finally { globalThis.fetch = real; }
 });

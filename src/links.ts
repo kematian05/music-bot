@@ -1,7 +1,7 @@
 import type { SpotifyResult } from './spotify.js';
 
 const DEEZER = /^https?:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?(track|album|playlist)\/(\d+)/;
-const APPLE = /^https?:\/\/music\.apple\.com\/[a-z]{2}\/(album|playlist|song)\/[^/]+\/([^/?#]+)/;
+const APPLE = /^https?:\/\/music\.apple\.com\/[a-z]{2}\/(album|playlist)\/[^/]+\/([^/?#]+)/;
 
 /** Deezer and Apple Music links; like Spotify, each track is matched on YouTube when it starts. */
 export const isLinkUrl = (q: string): boolean => DEEZER.test(q) || APPLE.test(q);
@@ -41,7 +41,7 @@ async function readApple(url: string): Promise<SpotifyResult> {
   if (!json) throw new Error('Could not read that Apple Music page');
   let d: any;
   try { d = JSON.parse(json); } catch { throw new Error('Could not read that Apple Music page'); }
-  let tracks: any[] = d.tracks ?? [d];
+  let tracks: any[] = d.tracks ?? d.track ?? [d];
   // album links with ?i=<song id> mean just that song
   const song = new URL(url).searchParams.get('i');
   const only = song ? tracks.filter((t) => String(t.url).endsWith(`/${song}`)) : [];

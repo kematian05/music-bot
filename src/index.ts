@@ -20,10 +20,11 @@ import { FILTERS, assertPublicUrl, FilterName, Meta, MAX_PLAYLIST, cleanTitle, l
 import { GuildPlayer, MAX_QUEUE, Snapshot } from './player.js';
 import { loadJson, saveJson } from './store.js';
 import { isSpotifyUrl, readSpotify, toMeta } from './spotify.js';
+import { addFavorite, castVote, countPlayed as bump, type Stats, type Votes } from './social.js';
 import { isLinkUrl, linkLabel, readLink } from './links.js';
 import { startHealthServer } from './health.js';
 import { scheduleYtDlpUpdates } from './update.js';
-import { fmt, nowPlaying, parseTime, historyView, queueView } from './ui.js';
+import { fmt, nowPlaying, parseTime, historyView, pickMatches, queueView } from './ui.js';
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) throw new Error('DISCORD_TOKEN is not set');
@@ -194,7 +195,7 @@ async function restoreSessions(): Promise<void> {
 const settings = loadJson<Record<string, { djRole?: string; maxQueue?: number; perUser?: number; channelId?: string }>>('settings.json', {});
 
 /** Commands that change what is playing for everyone; limited to the DJ role when one is set. */
-const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous', 'move', 'skipto']);
+const DJ_ONLY = new Set(['filter', 'skip', 'stop', 'clear', 'remove', 'volume', 'shuffle', 'seek', 'replay', 'previous', 'move', 'skipto', 'autoplay']);
 const DJ_BUTTONS = new Set(['np_skip', 'np_stop', 'np_prev', 'np_shuffle', 'np_voldown', 'np_volup', 'np_filter']);
 
 function checkDj(member: GuildMember, p: GuildPlayer): void {
@@ -206,37 +207,25 @@ function checkDj(member: GuildMember, p: GuildPlayer): void {
   throw new Error('Only the DJ role can do that');
 }
 
-const stats = loadJson<{ played: number; guilds: Record<string, Record<string, { title: string; n: number }>> }>('stats.json', { played: 0, guilds: {} });
-
-function countPlayed(gid: string, m: Meta): void {
-  stats.played++;
-  const g = (stats.guilds[gid] ??= {});
-  g[m.url] = { title: m.title, n: (g[m.url]?.n ?? 0) + 1 };
-  // shortcut: keeps the 200 most played per server, enough for a top list
-  const keys = Object.keys(g);
-  if (keys.length > 200) delete g[keys.sort((a, b) => g[a].n - g[b].n)[0]];
-}
+const stats = loadJson<Stats>('stats.json', { played: 0, guilds: {} });
+const countPlayed = (gid: string, m: Meta) => bump(stats, gid, m);
 
 const READ_ONLY = new Set(['nowplaying', 'queue', 'lyrics']);
 
 /** Skip votes for the track that is playing; a new track starts a fresh count. */
-const votes = new Map<GuildPlayer, { url: string; ids: Set<string> }>();
+const votes = new Map<GuildPlayer, Votes>();
 
 /** Registers a vote and skips once more than half of the listeners agree. Returns a status line. */
 function voteSkip(member: GuildMember, p: GuildPlayer): string {
   const url = p.current?.url;
   if (!url) throw new Error('Nothing is playing');
-  let v = votes.get(p);
-  if (!v || v.url !== url) votes.set(p, (v = { url, ids: new Set() }));
-  v.ids.add(member.id);
-  const humans = member.voice.channel?.members.filter((m) => !m.user.bot).size ?? 1;
-  const need = Math.floor(humans / 2) + 1;
-  if (v.ids.size >= need) {
-    votes.delete(p);
-    p.skip();
-    return '⏭ Vote passed, skipped';
-  }
-  return `🗳 Skip votes: ${v.ids.size}/${need}`;
+  const listeners = new Set(member.voice.channel?.members.filter((m) => !m.user.bot).keys());
+  const r = castVote(votes.get(p), url, member.id, listeners);
+  votes.set(p, r.votes);
+  if (!r.passed) return `🗳 Skip votes: ${r.count}/${r.need}`;
+  votes.delete(p);
+  p.skip();
+  return '⏭ Vote passed, skipped';
 }
 
 /** Keeps the panel message fresh until playback ends or the message disappears. */
@@ -538,6 +527,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       const hits = await search(q, 'yt', i.user.username, 5);
       if (!hits.length) throw new Error('No results');
       const p = await ensurePlayer(i);
+      checkDj(i.member as GuildMember, p);
       const pos = p.add(...hits);
       p.autoplay = true;
       await i.editReply({ embeds: [addedEmbed('📻 Radio', q, null, `Started with ${hits.length} tracks, then related songs keep playing (autoplay on). Use /stop to end.`, hits[0].thumbnail)] });
@@ -669,19 +659,9 @@ async function handleButton(i: ButtonInteraction): Promise<void> {
       return;
     }
     case 'np_like': {
-      const cur = p.current;
-      const mine = (playlists[i.user.id] ??= {});
-      const list = (mine['Favorites'] ??= []);
-      let msg = '❤ Already in your Favorites';
-      if (cur && !list.some((t) => t.url === cur.url)) {
-        if (list.length >= 100) msg = '⚠️ Favorites is full (100 tracks)';
-        else {
-          const { title, url, duration, thumbnail } = cur;
-          list.push({ title, url, duration, thumbnail, by: i.user.username });
-          saveJson('playlists.json', playlists);
-          msg = '❤ Saved to Favorites. Play it with `/playlist play Favorites`';
-        }
-      }
+      const list = ((playlists[i.user.id] ??= {})['Favorites'] ??= []);
+      const msg = addFavorite(list, p.current, i.user.username);
+      if (msg.startsWith('❤ Saved')) saveJson('playlists.json', playlists);
       await i.reply({ content: msg, ephemeral: true });
       return;
     }
@@ -715,8 +695,13 @@ async function handleQueueComponent(i: ButtonInteraction | StringSelectMenuInter
   }
   if (i.customId === 'hq') {
     const recent = p.history.slice(-10).reverse();
-    p.add(...i.values.map((v) => ({ ...recent[Number(v)], by: i.user.username })));
-    await i.update({ content: `➕ Queued ${i.values.length} track(s)`, embeds: [], components: [] });
+    const picked = i.values.filter((v) => pickMatches(v, recent[parseInt(v)])).map((v) => ({ ...recent[parseInt(v)], by: i.user.username }));
+    if (!picked.length) {
+      await i.update(historyView(p));
+      return;
+    }
+    p.add(...picked);
+    await i.update({ content: `➕ Queued ${picked.length} track(s)`, embeds: [], components: [] });
     return;
   }
   try {
@@ -734,7 +719,7 @@ async function handleQueueComponent(i: ButtonInteraction | StringSelectMenuInter
     return;
   }
   // Highest index first so earlier removals don't shift the rest.
-  for (const n of i.values.map(Number).sort((a, b) => b - a)) p.remove(n);
+  for (const v of i.values.sort((a, b) => parseInt(b) - parseInt(a))) if (pickMatches(v, p.queue[parseInt(v)])) p.remove(parseInt(v));
   await i.update(queueView(p, Number(i.customId.slice(3))));
 }
 

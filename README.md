@@ -11,7 +11,7 @@ A self-hosted Discord music bot written in TypeScript with discord.js and @disco
 - **Filters:** bass boost, nightcore, vaporwave, 8D audio, treble boost, karaoke, reverb and 1.25x speed.
 - **Saved playlists:** save the current queue per user and play it again later. The ❤ button adds tracks to a "Favorites" playlist.
 - **DJ role:** limit skip, stop, volume and other controls to a role.
-- **More links:** Deezer (track, album, playlist) and Apple Music (song, album, playlist) links are read from their public pages and matched on YouTube as each track starts.
+- **More links:** Deezer (track, album, playlist) and Apple Music (album, playlist) links are read from their public pages and matched on YouTube as each track starts.
 - **Server settings:** cap the queue, limit tracks per person, and restrict commands to one channel.
 - **Radio and stats:** `/radio` starts an endless station; `/stats` shows uptime and top tracks.
 - **Lyrics** for the current track or a search.

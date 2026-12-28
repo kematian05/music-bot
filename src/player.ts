@@ -342,9 +342,10 @@ export class GuildPlayer {
   /** Drops everything before upcoming track `index`, then skips to it. */
   skipTo(index: number): Meta | undefined {
     if (index < 1 || index >= this.queue.length) return undefined;
+    const target = this.queue[index];
     this.queue.splice(1, index - 1);
     this.skip();
-    return this.queue[1];
+    return target;
   }
 
   remove(index: number): Meta | undefined {
