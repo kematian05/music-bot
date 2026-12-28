@@ -40,7 +40,7 @@ const commands = [
     .addStringOption((o) =>
       o
         .setName('source')
-        .setDescription('Where to search (default SoundCloud)')
+        .setDescription('Where to search (default YouTube)')
         .addChoices({ name: 'YouTube', value: 'yt' }, { name: 'SoundCloud', value: 'sc' }),
     ),
   new SlashCommandBuilder()
@@ -50,7 +50,7 @@ const commands = [
     .addStringOption((o) =>
       o
         .setName('source')
-        .setDescription('Where to search (default SoundCloud)')
+        .setDescription('Where to search (default YouTube)')
         .addChoices({ name: 'YouTube', value: 'yt' }, { name: 'SoundCloud', value: 'sc' }),
     ),
   new SlashCommandBuilder().setName('nowplaying').setDescription('Show the current track with a live progress bar'),
@@ -321,7 +321,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
       const q = i.options.getString('query', true);
       const target = isUrl(q)
         ? q
-        : `${i.options.getString('source') === 'yt' ? 'ytsearch1' : 'scsearch1'}:${q}`;
+        : `${i.options.getString('source') === 'sc' ? 'scsearch1' : 'ytsearch1'}:${q}`;
       if (isUrl(q)) assertPublicUrl(q);
       if (isSpotifyUrl(q) || isLinkUrl(q)) {
         const label = isSpotifyUrl(q) ? 'Spotify' : linkLabel(q);
@@ -331,11 +331,11 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
         const pos = p.add(...metas);
         const total = metas.reduce((a, t) => a + (t.duration ?? 0), 0);
         const e = addedEmbed(
-          sp.kind === 'track' ? `➕ Added to queue (${label} → SoundCloud)` : `➕ ${label} ${sp.kind} added`,
+          sp.kind === 'track' ? `➕ Added to queue (${label} → YouTube)` : `➕ ${label} ${sp.kind} added`,
           sp.name, q,
           sp.kind === 'track'
             ? (pos === 0 ? 'Now playing' : `Position **#${pos}**`)
-            : `**${metas.length}** tracks • \`${fmt(total)}\`\nMatched on SoundCloud as each track starts.`,
+            : `**${metas.length}** tracks • \`${fmt(total)}\`\nMatched on YouTube as each track starts.`,
           sp.thumbnail, label === 'Spotify' ? 0x1db954 : 0x57f287,
         );
         await i.editReply({ embeds: [e] });
@@ -374,7 +374,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
     case 'search': {
       await i.deferReply();
       const q = i.options.getString('query', true);
-      const hits = await search(q, i.options.getString('source') === 'yt' ? 'yt' : 'sc', i.user.username);
+      const hits = await search(q, i.options.getString('source') === 'sc' ? 'sc' : 'yt', i.user.username);
       if (!hits.length) throw new Error('No results');
 
       const menu = new StringSelectMenuBuilder()
@@ -535,7 +535,7 @@ async function handleCommand(i: ChatInputCommandInteraction): Promise<void> {
     case 'radio': {
       await i.deferReply();
       const q = i.options.getString('query', true);
-      const hits = await search(q, 'sc', i.user.username, 5);
+      const hits = await search(q, 'yt', i.user.username, 5);
       if (!hits.length) throw new Error('No results');
       const p = await ensurePlayer(i);
       const pos = p.add(...hits);

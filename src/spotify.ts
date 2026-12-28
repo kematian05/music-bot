@@ -72,10 +72,10 @@ export async function readSpotify(url: string): Promise<SpotifyResult> {
   return { kind, name: e.name ?? e.title ?? 'Spotify', thumbnail, items };
 }
 
-/** Turns a Spotify item into a queue entry. The SoundCloud match happens when the track starts playing. */
+/** Turns a Spotify item into a queue entry. The YouTube match happens when the track starts playing. */
 export const toMeta = (item: SpotifyItem, thumbnail: string | null, by: string): Meta => ({
   title: item.title,
-  url: `scsearch1:${item.query}`,
+  url: `ytsearch1:${item.query}`,
   duration: item.duration,
   thumbnail,
   by,
