@@ -1,13 +1,94 @@
 # musicbot
 
-TypeScript (discord.js + @discordjs/voice) Discord music bot. Audio comes from yt-dlp + ffmpeg (YouTube, SoundCloud, many others).
+A self-hosted Discord music bot written in TypeScript with discord.js and @discordjs/voice. Audio is streamed with yt-dlp and ffmpeg, so it plays YouTube, SoundCloud and anything else yt-dlp supports. Spotify links work too, with no API key.
 
-Local: `brew install yt-dlp ffmpeg`, `npm install`, fill `.env` (see `.env.example`), `npm run dev`.
-Server: `docker compose up -d --build`.
+## Features
 
-Commands: `/play`, `/search`, `/nowplaying`, `/queue`, `/seek`, `/replay`, `/previous`, `/playlist`, `/skip`, `/pause`, `/resume`, `/volume`, `/loop`, `/shuffle`, `/remove`, `/clear`, `/stop`.
+- **Sources:** YouTube and SoundCloud search, direct links, and YouTube playlists (up to a capped number of tracks).
+- **Spotify:** track, album and playlist links are read from Spotify's public embed page and each track is matched on YouTube when it starts playing. Private lists don't work.
+- **Live now-playing panel:** progress bar and buttons (skip, stop, previous) that refresh every few seconds.
+- **Queue tools:** loop, shuffle, seek, replay, previous, remove, and autoplay of related YouTube tracks when the queue ends.
+- **Filters:** bass boost, nightcore, vaporwave and 8D audio.
+- **Saved playlists:** save the current queue per user and play it again later.
+- **DJ role:** limit skip, stop, volume and other controls to a role.
+- **Lyrics** for the current track or a search.
+- **Resilient:** the next track is prefetched, queues are restored after a restart, the bot leaves when idle or alone, and yt-dlp updates itself on startup and daily.
 
-Keep yt-dlp updated (`brew upgrade yt-dlp`); rebuild the image with `--no-cache` to update it on the server.
+## Commands
+
+| Command | Description |
+| --- | --- |
+| `/play <query> [source]` | Play a URL or search (YouTube by default, or SoundCloud) |
+| `/search <query> [source]` | Pick from the top 5 results |
+| `/nowplaying`, `/queue` | Show the live player panel or the queue |
+| `/skip`, `/pause`, `/resume`, `/stop` | Playback control (`/stop` clears the queue and leaves) |
+| `/seek <time>`, `/replay`, `/previous` | Jump to `1:30`, restart the track, or go back |
+| `/volume <0-200>` | Set the volume |
+| `/loop`, `/shuffle`, `/autoplay` | Loop the queue, shuffle upcoming tracks, keep playing related songs |
+| `/remove <number>`, `/clear` | Edit the queue |
+| `/filter <effect>` | Apply an audio effect (or turn it off) |
+| `/playlist save\|play\|list\|delete` | Manage your saved playlists |
+| `/dj set\|clear\|show` | Restrict controls to a role (needs Manage Server) |
+| `/lyrics [song]` | Show lyrics |
+
+Controls only work for people in the bot's voice channel.
+
+## Quick start
+
+Requires Node.js 22, ffmpeg and yt-dlp.
+
+1. Create an app and bot in the [Discord Developer Portal](https://discord.com/developers/applications). No privileged intents are needed. Invite it with the `bot` and `applications.commands` scopes and the Connect and Speak permissions.
+2. Install the tools: `brew install yt-dlp ffmpeg` on macOS, or your package manager.
+3. `npm install`
+4. Copy `.env.example` to `.env` and set `DISCORD_TOKEN`.
+5. `npm run dev`
+
+Slash commands register on startup.
+
+### Configuration
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | yes | Bot token |
+| `GUILD_ID` | no | Register commands in one server for instant updates. Unset registers globally, which can take a while |
+| `DATA_DIR` | no | Folder for saved state and `cookies.txt` (default `data`) |
+| `HEALTH_PORT` | no | Health check port, bound to localhost (default `3000`) |
+
+State saved in `DATA_DIR`: `sessions.json` (queues to restore), `playlists.json`, `settings.json` (DJ roles) and the optional `cookies.txt`.
+
+### Scripts
+
+| Script | Purpose |
+| --- | --- |
+| `npm run dev` | Run with file watching, loading `.env` |
+| `npm run build` | Compile to `dist/` |
+| `npm start` | Run the compiled bot |
+| `npm test` | Run the tests |
+
+## Deploy with Docker
+
+```bash
+cp .env.example .env   # fill in DISCORD_TOKEN
+docker compose up -d --build
+```
+
+The image bundles ffmpeg and yt-dlp, runs as a non-root user and has a health check against `127.0.0.1:$HEALTH_PORT` that reports healthy only while connected to Discord. State lives in the `botdata` volume at `/data`. yt-dlp updates itself while running; a `docker compose build --no-cache` also pulls the newest release.
+
+### Automatic deploys
+
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs on pushes to `main`. It type-checks and tests, then copies the repo over SSH to `~/musicbot` on your server and runs `docker compose up -d --build`. `.env` and `data/` stay on the server. It needs these repository secrets: `VM_SSH_KEY`, `VM_HOST_KEY` (a trusted `ssh-keyscan` line), `VM_HOST` and `VM_USER`.
+
+## Project layout
+
+| File | Role |
+| --- | --- |
+| `src/index.ts` | Client, slash commands and interaction handling |
+| `src/player.ts` | Per-server queue, voice connection, prefetch, restore |
+| `src/audio.ts` | yt-dlp and ffmpeg: lookups, streams, filters, autoplay |
+| `src/spotify.ts` | Spotify link reader |
+| `src/ui.ts` | Embeds and formatting |
+| `src/store.ts` | Atomic JSON persistence |
+| `src/health.ts`, `src/update.ts` | Health endpoint and yt-dlp updater |
 
 ## YouTube cookies (needed on servers whose IP YouTube blocks, e.g. Oracle)
 
